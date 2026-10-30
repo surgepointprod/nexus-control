@@ -8,17 +8,17 @@ SW-P-08 TCP driver, Ultrix simulator, routing engine (virtual sources, subscript
 ```bash
 npm install
 npx playwright install chromium      # only needed for the screenshot script
-npm start                            # builds the UI, starts simulator (:8910) + server (:8080)
+npm start                            # builds the UI, starts simulator (:8910) + server (:8787)
 ```
 
-Open http://127.0.0.1:8080 and sign in as **admin / surge**. Set `SURGE_PASSWORD` on first start to choose a different password; it is stored scrypt-hashed in `data/surge.db`.
+Open http://127.0.0.1:8787 and sign in as **admin / surge**. Set `SURGE_PASSWORD` on first start to choose a different password; it is stored scrypt-hashed in `data/surge.db`.
 
 | Env | Default | |
 |---|---|---|
 | `ROUTER_HOST` / `ROUTER_PORT` | 127.0.0.1 / 8910 | Ultrix (or simulator) SW-P-08 TCP endpoint |
 | `SIM_SOURCES` / `SIM_DESTS` | 64 / 64 | matrix size (simulator and server) |
 | `LEVELS` | 17 | V + A1–A16 (Ultrix 1+16) |
-| `PORT` | 8080 | HTTP/WS port |
+| `PORT` | 8787 | HTTP/WS port |
 | `DB_FILE` | data/surge.db | SQLite file |
 | `MATRIX_MODE_SWAP` | 0 | swap the matrix/level bytes (Ultrix "matrix mode" quirk) |
 | `SIM_CHAOS_MS` | 0 | simulator makes random "other panel" routes every N ms |

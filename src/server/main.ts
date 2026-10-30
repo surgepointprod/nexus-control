@@ -3,7 +3,7 @@ const e = process.env;
 const a = await buildApp({
   routerHost: e.ROUTER_HOST ?? "127.0.0.1", routerPort: +(e.ROUTER_PORT ?? 8910),
   sources: +(e.SIM_SOURCES ?? 64), dests: +(e.SIM_DESTS ?? 64), levels: +(e.LEVELS ?? 17),
-  dbFile: e.DB_FILE ?? "data/surge.db", httpPort: +(e.PORT ?? 8080),
+  dbFile: e.DB_FILE ?? "data/surge.db", httpPort: +(e.PORT ?? 8787),
   user: e.SURGE_USER ?? "admin", password: e.SURGE_PASSWORD ?? "surge", webDist: "web/dist",
   matrixModeSwap: e.MATRIX_MODE_SWAP === "1",
 });
