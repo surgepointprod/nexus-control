@@ -47,7 +47,7 @@ function useFlash() {
   return [errors, flash] as const;
 }
 
-type Tab = "grid" | "sources" | "dests" | "size";
+type Tab = "grid" | "sources" | "dests" | "size" | "conn";
 
 function Main() {
   const { state, alerts, setAlerts } = useLiveState();
@@ -100,11 +100,11 @@ function Main() {
   return <>
     <header>
       <h1>⚡ Surge Router</h1>
-      <span className={`pill ${state.routerUp ? "up" : "down"}`}>Ultrix {state.routerUp ? "connected" : "offline"}</span>
+      <span className={`pill ${state.routerUp ? "up" : "down"}`} title={state.connection ? `${state.connection.target.host}:${state.connection.target.port}` : ""}>{state.connection?.simulator ? "Simulator" : "Ultrix"} {state.routerUp ? "connected" : "offline"}</span>
       <span>{state.size.dests} dst × {state.size.sources} src · matrix {state.matrix + 1} · {state.levels.length} levels</span>
       {T("grid", "Routing")}
       <span className="hint" style={{ marginLeft: 8 }}>Configuration:</span>
-      {T("sources", `Virtual sources (${state.vsources.length})`)}{T("dests", `Virtual destinations (${state.vdests.length})`)}{T("size", "Router size")}
+      {T("sources", `Virtual sources (${state.vsources.length})`)}{T("dests", `Virtual destinations (${state.vdests.length})`)}{T("size", "Router size")}{T("conn", "Router connection")}
       <span style={{ flex: 1 }} />
       <label>External change policy <select value={state.policy} onChange={(e) => api("PUT", "/api/policy", { policy: e.target.value })}>
         <option value="flag">flag</option><option value="follow">follow</option><option value="reassert">reassert</option></select></label>
@@ -125,6 +125,7 @@ function Main() {
         ? (state.vdests.length ? <RoutingGrid state={state} destQ={destQ} onEntries={onEntries} errors={errors} presets={presetView} />
           : <div className="cfg-note" style={{ padding: 20 }}>No virtual destinations yet. Build them under <b>Configuration → Virtual destinations</b> (or import a CSV / generate 1:1).</div>)
         : tab === "size" ? <SizePage state={state} setMsg={setMsg} />
+        : tab === "conn" ? <ConnPage state={state} setMsg={setMsg} />
         : <CfgGrid key={tab} kind={tab} state={state} setMsg={setMsg} errors={errors} flash={flash} />}</div>
       <Side state={state} alerts={alerts} clear={() => setAlerts([])} />
     </main>
@@ -279,6 +280,36 @@ function SizePage({ state, setMsg }: any) {
       <p>The router size is set here, not discovered: SW-P-08 has no size query. Set it to the Ultrix's configured source and destination counts (or larger). Tally for ports beyond the size is ignored and counted below.</p>
       {o.dests > 0 && <p style={{ color: "#e6a23c" }} data-testid="oor">⚠ The router reported {o.dests} crosspoint(s) outside this size (highest destination {o.maxDest + 1}, highest source {o.maxSrc + 1}). Increase the size to see them.</p>}
       <p>Driver: {state.driver?.dumpFrames ?? 0} dump frames, {state.driver?.dumpEntries ?? 0} entries, levels dumped: {(state.driver?.levelsDumped ?? []).map((l: number) => state.levels[l]).join(" ") || "none"}{state.driver?.otherMatrix ? ` · ${state.driver.otherMatrix} messages for another matrix ignored` : ""}{state.driver?.unknownCmds?.length ? ` · unknown commands received: ${state.driver.unknownCmds.join(", ")}` : ""}</p>
+    </div>
+  </div>;
+}
+
+function ConnPage({ state, setMsg }: any) {
+  const c = state.connection;
+  const [f, setF] = useState({ host: c.settings.host, port: String(c.settings.port), matrixModeSwap: c.settings.matrixModeSwap, debugFrames: c.settings.debugFrames, useSimulator: c.settings.useSimulator });
+  const [busy, setBusy] = useState(false);
+  const when = (t: string | null) => (t ? new Date(t).toLocaleString() : "never");
+  const save = async () => {
+    setBusy(true);
+    try { const r = await api("PUT", "/api/config/connection", { ...f, port: f.port === "" ? 8910 : +f.port }); setMsg({ text: `saved — reconnecting to ${r.target.host}:${r.target.port}` }); }
+    catch (x: any) { setMsg({ text: `Not saved — ${x.message}`, error: true }); }
+    setBusy(false);
+  };
+  return <div>
+    <div className="cfg-size">
+      <label className="toggle"><input type="checkbox" data-testid="conn-sim" checked={f.useSimulator} onChange={(e) => setF({ ...f, useSimulator: e.target.checked })} /> Use built-in simulator</label>
+      <label>Ultrix host / IP<input data-testid="conn-host" value={f.host} disabled={f.useSimulator} placeholder="e.g. 10.0.1.50" onChange={(e) => setF({ ...f, host: e.target.value })} onKeyDown={(e) => e.key === "Enter" && save()} /></label>
+      <label>SW-P-08 port<input data-testid="conn-port" type="number" min={1} max={65535} value={f.port} disabled={f.useSimulator} placeholder="8910" onChange={(e) => setF({ ...f, port: e.target.value })} /></label>
+      <label className="toggle"><input type="checkbox" data-testid="conn-swap" checked={f.matrixModeSwap} onChange={(e) => setF({ ...f, matrixModeSwap: e.target.checked })} /> Matrix-mode swap</label>
+      <label className="toggle"><input type="checkbox" data-testid="conn-debug" checked={f.debugFrames} onChange={(e) => setF({ ...f, debugFrames: e.target.checked })} /> Debug frame logging</label>
+      <button className="primary" data-testid="conn-save" disabled={busy} onClick={save}>Save & reconnect</button>
+    </div>
+    <div className="cfg-note" data-testid="conn-status">
+      <p><b>Status:</b> <span className={`pill ${c.connected ? "up" : "down"}`} data-testid="conn-state">{c.connected ? "connected" : "disconnected"}</span> to {c.target.host}:{c.target.port}{c.simulator ? " (built-in simulator)" : ""}</p>
+      <p>Last connected: {when(c.lastConnectAt)} · Last disconnect: {when(c.lastDisconnectAt)}</p>
+      <p data-testid="conn-error">Last error: {c.lastError ? <span style={{ color: "#e6a23c" }}>{c.lastError} ({when(c.lastErrorAt)})</span> : "none"}</p>
+      <p>Saving applies immediately: the driver disconnects, connects to the new target and re-reads the tally. These settings are stored in the database and override <code>ROUTER_HOST</code>/<code>ROUTER_PORT</code>/<code>MATRIX_MODE_SWAP</code>/<code>SWP08_DEBUG</code>, which only seed the first start.
+        Matrix-mode swap exchanges the matrix/level bytes (try it if routes land on the wrong level). Debug logging prints every frame to the server console and keeps the last frames at <code>/api/debug/frames</code>.</p>
     </div>
   </div>;
 }

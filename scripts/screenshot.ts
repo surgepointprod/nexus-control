@@ -38,10 +38,10 @@ try {
   await page.waitForTimeout(500);
   await page.screenshot({ path: "docs/screenshot-grid.png" });
   await page.keyboard.press("Escape"); await page.waitForTimeout(100);
-  for (const [tab, file] of [["sources", "vsources"], ["dests", "vdests"], ["size", "size"]]) {
+  for (const [tab, file] of [["sources", "vsources"], ["dests", "vdests"], ["size", "size"], ["conn", "connection"]]) {
     await page.click(`[data-testid=tab-${tab}]`); await page.waitForTimeout(500);
     await page.screenshot({ path: `docs/screenshot-${file}.png` });
   }
   await browser.close();
-  console.log("saved docs/screenshot-{grid,vsources,vdests,size}.png");
+  console.log("saved docs/screenshot-{grid,vsources,vdests,size,connection}.png");
 } finally { await s.stop(); }

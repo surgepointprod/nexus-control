@@ -1,7 +1,9 @@
 // End-to-end: REST/WS API -> engine -> SW-P-08 driver -> TCP -> Ultrix simulator, and back.
 // Everything routed is virtual: virtual sources × virtual destinations, each level mapped to a physical Ultrix port.
 import WebSocket from "ws";
+import net from "node:net";
 import { startStack, waitFor } from "./harness.js";
+import { UltrixSimulator } from "../src/sim/simulator.js";
 
 let pass = 0; const ok = (m: string) => { pass++; console.log("  ✔", m); };
 const assert = (c: any, m: string) => { if (!c) throw new Error("FAILED: " + m); ok(m); };
@@ -97,5 +99,38 @@ if (!process.exitCode) {
     assert(g.created === 300 && st.vsources[299].name === "SRC 300" && st.vsources[0].levels[16].port === 0, "Generate 1:1 creates SRC 001…SRC 300 on all levels");
   } catch (e) { console.error(e); console.log(`\nE2E FAILED after ${pass} checks`); process.exitCode = 1; }
   finally { await t.stop(); }
+}
+if (!process.exitCode) {
+  // ---- Router connection settings: stored in DB, applied live, DB wins over env on restart
+  const t = await startStack({ sources: 16, dests: 16 });
+  const other = new UltrixSimulator({ sources: 16, dests: 16, levels: 17 }); const otherPort = await other.listen(0);
+  try {
+    await t.login();
+    await waitFor(async () => (await t.call("GET", "/api/config/connection")).connected, 4000, "up");
+    let c = await t.call("GET", "/api/config/connection");
+    assert(c.settings.host === "127.0.0.1" && c.settings.useSimulator === false && c.lastConnectAt, "connection settings seeded from config on first start; status shows connected + last connect time");
+    let bad = await t.call("PUT", "/api/config/connection", { host: "10.0.0.1", port: 70000 }).catch((e: any) => e);
+    assert(bad.status === 400 && /port/.test(bad.body.error), "invalid port rejected");
+    other.xpt[0][3] = 9;
+    c = await t.call("PUT", "/api/config/connection", { host: "127.0.0.1", port: otherPort, matrixModeSwap: false, debugFrames: true });
+    await waitFor(async () => (await t.call("GET", "/api/state")).tally[0][3] === 9, 4000, "switch");
+    c = await t.call("GET", "/api/config/connection");
+    assert(c.connected && c.target.port === otherPort && other.clients.size === 1 && t.sim.clients.size === 0, "saving reconnects the driver live to the new router and re-reads its tally");
+    assert((await t.call("GET", "/api/debug/frames")).frames.length > 0, "debug frame logging toggled on live");
+    const dead = await new Promise<number>((r) => { const srv = net.createServer(); srv.listen(0, () => { const p = (srv.address() as any).port; srv.close(() => r(p)); }); });
+    await t.call("PUT", "/api/config/connection", { host: "127.0.0.1", port: dead, debugFrames: false });
+    await waitFor(async () => { const x = await t.call("GET", "/api/config/connection"); return !x.connected && /ECONNREFUSED/.test(x.lastError ?? ""); }, 4000, "error");
+    ok("unreachable router: shows disconnected with last error (ECONNREFUSED)");
+    await t.call("PUT", "/api/config/connection", { host: "127.0.0.1", port: otherPort });
+    await t.restart(); await t.login();
+    await waitFor(async () => (await t.call("GET", "/api/config/connection")).connected, 4000, "up2");
+    c = await t.call("GET", "/api/config/connection");
+    assert(c.target.port === otherPort, "after restart the saved DB setting wins over the env/config default");
+    c = await t.call("PUT", "/api/config/connection", { useSimulator: true });
+    await waitFor(async () => (await t.call("GET", "/api/config/connection")).connected, 4000, "sim");
+    c = await t.call("GET", "/api/config/connection");
+    assert(c.simulator && c.target.host === "127.0.0.1" && c.target.port === c.simulator.port, "'Use built-in simulator' starts an in-process simulator and connects to it");
+  } catch (e) { console.error(e); console.log(`\nE2E FAILED after ${pass} checks`); process.exitCode = 1; }
+  finally { await t.stop(); await other.close(); }
 }
 if (!process.exitCode) console.log(`\nE2E PASSED (${pass} checks)`);

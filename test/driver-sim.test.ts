@@ -69,3 +69,19 @@ describe("debug frame log", () => {
     } finally { console.log = orig; drv.stop(); await sim.close(); }
   });
 });
+
+describe("driver reconfigure", () => {
+  it("switches host/port live and records last error / last connect", async () => {
+    const a = new UltrixSimulator({ sources: 8, dests: 8, levels: 17 }), b = new UltrixSimulator({ sources: 8, dests: 8, levels: 17 });
+    const pa = await a.listen(0), pb = await b.listen(0);
+    const d = new Swp08Driver({ host: "127.0.0.1", port: pa, levels: 17, dumpWaitMs: 50, reconnectMinMs: 50 });
+    const wait = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); expect(f()).toBe(true); };
+    try {
+      d.start(); await wait(() => d.up && !!d.status.lastConnectAt);
+      d.reconfigure({ host: "127.0.0.1", port: pb, matrixModeSwap: false, debugFrames: false });
+      await wait(() => d.up && b.clients.size === 1 && a.clients.size === 0);
+      await b.close();
+      await wait(() => !d.up && /ECONNREFUSED/.test(d.status.lastError ?? "") && !!d.status.lastDisconnectAt);
+    } finally { d.stop(); await a.close(); }
+  });
+});

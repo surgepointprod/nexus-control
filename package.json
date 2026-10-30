@@ -4,8 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "start": "npm run build:web && concurrently -n sim,server -c cyan,green \"tsx src/sim/main.ts\" \"tsx src/server/main.ts\"",
-    "dev": "concurrently -n sim,server,web \"tsx src/sim/main.ts\" \"tsx watch src/server/main.ts\" \"vite web\"",
+    "start": "npm run build:web && tsx src/server/main.ts",
+    "dev": "concurrently -n server,web \"tsx watch src/server/main.ts\" \"vite web\"",
     "build:web": "vite build web",
     "sim": "tsx src/sim/main.ts",
     "server": "tsx src/server/main.ts",

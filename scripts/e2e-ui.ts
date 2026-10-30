@@ -2,6 +2,7 @@
 import fs from "node:fs"; import os from "node:os"; import path from "node:path";
 import { chromium, Page } from "playwright";
 import { startStack, waitFor } from "./harness.js";
+import { UltrixSimulator } from "../src/sim/simulator.js";
 
 const s = await startStack({ sources: 48, dests: 40 });
 let pass = 0; const ok = (m: string) => { pass++; console.log("  ✔", m); };
@@ -166,6 +167,27 @@ try {
   await page.fill("[data-testid=size-dests]", "64"); await page.click("[data-testid=size-save]");
   await waitFor(async () => (await s.call("GET", "/api/state")).size.dests === 64, 3000, "size");
   ok("Router size page sets the matrix size");
+
+  // ---- Router connection
+  const other = new UltrixSimulator({ sources: 48, dests: 40, levels: 17 }); const otherPort = await other.listen(0);
+  try {
+    await page.click("[data-testid=tab-conn]");
+    await page.waitForSelector("[data-testid=conn-state]:has-text('connected')");
+    await page.fill("[data-testid=conn-port]", "99999"); await page.click("[data-testid=conn-save]");
+    await page.waitForSelector("[data-testid=msg]:has-text('Not saved')");
+    ok("Router connection: invalid port rejected");
+    await page.fill("[data-testid=conn-host]", "127.0.0.1"); await page.fill("[data-testid=conn-port]", String(otherPort));
+    await page.check("[data-testid=conn-debug]"); await page.click("[data-testid=conn-save]");
+    await page.waitForSelector(`[data-testid=conn-status]:has-text("connected to 127.0.0.1:${otherPort}")`);
+    await waitFor(() => other.clients.size === 1 && s.sim.clients.size === 0, 3000, "switch");
+    const c = await s.call("GET", "/api/config/connection");
+    if (!c.settings.debugFrames || c.settings.port !== otherPort) throw new Error("conn not saved");
+    ok("Router connection: Save & reconnect moves the driver to the new host/port live; status shows connected");
+    await other.close();
+    await page.waitForSelector("[data-testid=conn-state]:has-text('disconnected')");
+    await page.waitForSelector("[data-testid=conn-error]:has-text('ECONNREFUSED')", { timeout: 6000 });
+    ok("Router connection: dropped router shows disconnected + last error");
+  } finally { await other.close().catch(() => {}); }
   console.log(`\nUI E2E PASSED (${pass} checks)`);
 } catch (e) { console.error(e); console.log(`\nUI E2E FAILED after ${pass} checks`); process.exitCode = 1; }
 finally { await browser.close(); await s.stop(); }

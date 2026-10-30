@@ -6,6 +6,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { Engine, Target } from "../engine/engine.js";
 import { Store } from "../engine/store.js";
 import { Swp08Driver } from "../swp08/driver.js";
+import { UltrixSimulator } from "../sim/simulator.js";
 import { Auth } from "./auth.js";
 import { importCsv, importRows, toCsv, Kind } from "../engine/csv.js";
 
@@ -13,14 +14,32 @@ export interface AppConfig {
   routerHost: string; routerPort: number; sources: number; dests: number; levels: number;
   /** sources/dests are only the initial router size for a new (or v1-migrated) database; afterwards it is set on the Configuration page */
   dbFile?: string; dumpWaitMs?: number; httpPort: number; user: string; password: string; webDist?: string; matrixModeSwap?: boolean; debugFrames?: boolean;
+  /** first-start default for "Use built-in simulator" (connection settings in the DB win afterwards) */
+  useSimulator?: boolean; simPort?: number;
 }
+export interface ConnSettings { host: string; port: number; matrixModeSwap: boolean; debugFrames: boolean; useSimulator: boolean }
 
 export async function buildApp(cfg: AppConfig) {
   const store = await Store.open(cfg.dbFile);
-  const driver = new Swp08Driver({ host: cfg.routerHost, port: cfg.routerPort, levels: cfg.levels, matrixModeSwap: cfg.matrixModeSwap, debugFrames: cfg.debugFrames, dumpWaitMs: cfg.dumpWaitMs });
+  // connection settings: DB wins; env/config values are only first-start defaults
+  const getSetting = (k: string) => store.all("SELECT value FROM setting WHERE key=?", [k])[0]?.value as string | undefined;
+  let conn: ConnSettings = { host: cfg.routerHost, port: cfg.routerPort, matrixModeSwap: !!cfg.matrixModeSwap, debugFrames: !!cfg.debugFrames, useSimulator: !!cfg.useSimulator };
+  const saved = getSetting("connection");
+  if (saved) conn = { ...conn, ...JSON.parse(saved) }; else store.run("INSERT OR REPLACE INTO setting VALUES ('connection', ?)", [JSON.stringify(conn)]);
+  let sim: UltrixSimulator | undefined; let simPort: number | undefined;
+  const ensureSim = async (on: boolean) => {
+    if (on && !sim) {
+      sim = new UltrixSimulator({ sources: cfg.sources, dests: cfg.dests, levels: cfg.levels });
+      simPort = await sim.listen(cfg.simPort ?? 8910).catch(() => sim!.listen(0));
+      console.log(`[sim] built-in Ultrix simulator on 127.0.0.1:${simPort}`);
+    } else if (!on && sim) { await sim.close(); sim = undefined; simPort = undefined; }
+  };
+  const target = () => (conn.useSimulator ? { ...conn, host: "127.0.0.1", port: simPort! } : conn);
+  const driver = new Swp08Driver({ host: conn.host, port: conn.port, levels: cfg.levels, matrixModeSwap: conn.matrixModeSwap, debugFrames: conn.debugFrames, dumpWaitMs: cfg.dumpWaitMs });
   const engine = new Engine(store, driver, { sources: cfg.sources, dests: cfg.dests, levels: cfg.levels });
   const auth = new Auth(store); auth.ensureUser(cfg.user, cfg.password);
   driver.on("state", (up) => engine.setRouterUp(up));
+  driver.on("status", () => engine.emit("change", { type: "connstatus" }));
   driver.on("connected", (x) => engine.onConnected(x.level, x.dest, x.src));
   driver.on("dump", (l, f, s) => engine.onDump(l, f, s));
   driver.setMatrix(engine.matrix);
@@ -51,8 +70,26 @@ export async function buildApp(cfg: AppConfig) {
     return { token };
   });
   app.post("/api/logout", async (req) => { auth.logout(bearer(req.headers.authorization)!); return { ok: true }; });
-  app.get("/api/state", async () => ({ ...engine.snapshot(), driver: driver.stats }));
-  app.get("/api/debug/frames", async () => ({ enabled: !!cfg.debugFrames, frames: driver.frameLog }));
+  app.get("/api/state", async () => ({ ...engine.snapshot(), driver: driver.stats, connection: connStatus() }));
+  app.get("/api/debug/frames", async () => ({ enabled: conn.debugFrames, frames: driver.frameLog }));
+  const connStatus = () => ({ settings: conn, connected: driver.up, target: { host: driver.target.host, port: driver.target.port }, simulator: sim ? { port: simPort } : null, ...driver.status });
+  app.get("/api/config/connection", async () => connStatus());
+  app.put("/api/config/connection", async (req) => {
+    const b = (req.body ?? {}) as any;
+    const n: ConnSettings = {
+      host: String(b.host ?? conn.host).trim(), port: b.port === undefined || b.port === "" ? 8910 : Number(b.port),
+      matrixModeSwap: b.matrixModeSwap === undefined ? conn.matrixModeSwap : !!b.matrixModeSwap,
+      debugFrames: b.debugFrames === undefined ? conn.debugFrames : !!b.debugFrames,
+      useSimulator: b.useSimulator === undefined ? conn.useSimulator : !!b.useSimulator,
+    };
+    if (!n.useSimulator && !/^[A-Za-z0-9.\-:\[\]]+$/.test(n.host)) throw new Error("host must be an IP address or hostname");
+    if (!Number.isInteger(n.port) || n.port < 1 || n.port > 65535) throw new Error("port must be 1–65535");
+    conn = n; store.run("INSERT OR REPLACE INTO setting VALUES ('connection', ?)", [JSON.stringify(conn)]);
+    await ensureSim(conn.useSimulator);
+    driver.reconfigure(target());
+    engine.emit("change", { type: "connection", host: driver.target.host, port: driver.target.port });
+    return connStatus();
+  });
   app.get("/api/log", async () => engine.recentLog());
   const user = (req: any) => req.user as string;
   const id = (req: any) => +(req.params as any).id;
@@ -139,7 +176,7 @@ export async function buildApp(cfg: AppConfig) {
   app.server.on("upgrade", (req, sock, head) => {
     const u = new URL(req.url ?? "", "http://x");
     if (u.pathname !== "/ws" || !auth.check(u.searchParams.get("token"))) { sock.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); sock.destroy(); return; }
-    wss.handleUpgrade(req, sock, head, (ws) => { ws.send(JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats } })); });
+    wss.handleUpgrade(req, sock, head, (ws) => { ws.send(JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats, connection: connStatus() } })); });
   });
   let snapTimer: NodeJS.Timeout | undefined;
   engine.on("change", (ev) => {
@@ -147,14 +184,14 @@ export async function buildApp(cfg: AppConfig) {
     for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(msg);
     if (!snapTimer) snapTimer = setTimeout(() => {
       snapTimer = undefined;
-      const s = JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats } });
+      const s = JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats, connection: connStatus() } });
       for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(s);
     }, 50);
   });
 
   return {
-    app, engine, driver, store, auth,
-    async start() { driver.start(); await app.listen({ port: cfg.httpPort, host: "127.0.0.1" }); return (app.server.address() as any).port as number; },
-    async stop() { driver.stop(); for (const c of wss.clients) c.terminate(); await app.close(); store.flush(); },
+    app, engine, driver, store, auth, get sim() { return sim; },
+    async start() { await ensureSim(conn.useSimulator); driver.reconfigure(target()); await app.listen({ port: cfg.httpPort, host: "127.0.0.1" }); return (app.server.address() as any).port as number; },
+    async stop() { driver.stop(); await ensureSim(false); for (const c of wss.clients) c.terminate(); await app.close(); store.flush(); },
   };
 }

@@ -8,24 +8,41 @@ SW-P-08 TCP driver, Ultrix simulator, routing engine (virtual sources, subscript
 ```bash
 npm install
 npx playwright install chromium      # only needed for the screenshot script
-npm start                            # builds the UI, starts simulator (:8910) + server (:8787)
+npm start                            # builds the UI and starts the server (:8787)
 ```
 
-Open http://127.0.0.1:8787 and sign in as **admin / surge**. Set `SURGE_PASSWORD` on first start to choose a different password; it is stored scrypt-hashed in `data/surge.db`.
+Open http://127.0.0.1:8787, then go to **Configuration → Router connection** and enter the Ultrix IP (see below). Sign in as **admin / surge**. Set `SURGE_PASSWORD` on first start to choose a different password; it is stored scrypt-hashed in `data/surge.db`.
+
+**Env vars only seed the first start** of a new database. After that, the settings saved in the UI (connection, size, policy) win.
 
 | Env | Default | |
 |---|---|---|
-| `ROUTER_HOST` / `ROUTER_PORT` | 127.0.0.1 / 8910 | Ultrix (or simulator) SW-P-08 TCP endpoint |
-| `SIM_SOURCES` / `SIM_DESTS` | 64 / 64 | simulator size; for the server, only the *initial* router size of a fresh database. Set the real size on **Configuration → Router size** |
+| `ROUTER_HOST` / `ROUTER_PORT` | 127.0.0.1 / 8910 | first-start Ultrix SW-P-08 TCP endpoint |
+| `USE_SIMULATOR` | `1` if `ROUTER_HOST` unset, else `0` | first-start value of *Use built-in simulator* |
+| `SIM_PORT` | 8910 | port of the built-in simulator (a free port is used if it is taken) |
+| `SIM_SOURCES` / `SIM_DESTS` | 64 / 64 | simulator size, and the *initial* router size of a fresh database. Set the real size on **Configuration → Router size** |
+| `MATRIX_MODE_SWAP` | 0 | first-start value of *Matrix-mode swap* (swap the matrix/level bytes) |
+| `SWP08_DEBUG` | 0 | first-start value of *Debug frame logging* (every SW-P-08 frame as hex in the console, last frames at `GET /api/debug/frames`) |
 | `LEVELS` | 17 | V + A1–A16 (Ultrix 1+16) |
 | `PORT` | 8787 | HTTP/WS port |
 | `DB_FILE` | data/surge.db | SQLite file |
-| `MATRIX_MODE_SWAP` | 0 | swap the matrix/level bytes (Ultrix "matrix mode" quirk) |
-| `SWP08_DEBUG` | 0 | `1` logs every SW-P-08 frame as hex (`[swp08] TX/RX …`) and keeps the last 500 at `GET /api/debug/frames` |
-| `SIM_CHAOS_MS` | 0 | simulator makes random "other panel" routes every N ms |
+| `SIM_CHAOS_MS` | 0 | standalone simulator (`npm run sim`) makes random "other panel" routes every N ms |
 
-To point at a real Ultrix, run only `npm run build:web && npm run server` with `ROUTER_HOST` set.
-`npm run dev` runs the app with Vite hot reload on :5173.
+### Router connection page
+
+![router connection](docs/screenshot-connection.png)
+
+**Configuration → Router connection** has these fields:
+- **Ultrix host / IP**
+- **SW-P-08 port** (default 8910)
+- **Matrix-mode swap**
+- **Debug frame logging**
+- **Use built-in simulator**
+
+**Save & reconnect** stores the settings in the database and applies them immediately: the driver disconnects, connects to the new target and re-reads the tally. The page shows live status: connected or disconnected, the target, the last connect and disconnect times, and the last error (e.g. `ECONNREFUSED`, `connect timeout`).
+
+The simulator runs **inside the server** only while *Use built-in simulator* is ticked; the host and port fields are then ignored. On a fresh database it is ticked when `ROUTER_HOST` is unset. So a plain `npm start` is a demo, and `ROUTER_HOST=10.0.1.50 npm start` (or unticking it in the UI) talks to the real router without a simulator. `npm run sim` still starts a standalone simulator if you want one in a separate process.
+`npm run dev` runs the server with Vite hot reload on :5173.
 
 ## Test
 
@@ -84,21 +101,17 @@ The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, s
 
 1. **Enable SW-P-08 on the Ultrix.** In DashBoard, open the Ultrix → *Configuration → Third-party / Protocols*. Add a **SW-P-08** (Probel/General Switcher) session on **TCP port 8910**, matrix 1 (index 0), and ensure the levels map to V + A1–A16. Note whether the session is in "matrix mode" (it affects byte order; see step 5).
 2. Make sure the Surge Router host can reach it: `nc -vz <ultrix-ip> 8910`.
-3. Start the server only (not the simulator):
-   ```bash
-   npm run build:web
-   ROUTER_HOST=<ultrix-ip> ROUTER_PORT=8910 SWP08_DEBUG=1 npm run server
-   ```
+3. Run `npm start`, open **Configuration → Router connection**, untick *Use built-in simulator*, enter the Ultrix IP and port 8910, tick *Debug frame logging*, and click **Save & reconnect**. The status should show *connected*. If it doesn't, the last error says why (refused / timeout).
    On **Configuration → Router size**, enter the Ultrix's real source and destination counts and save. Then build the virtual sources and destinations: type them in, paste from Excel, import a CSV, or start with *Generate 1:1* and rename.
 4. **Tally dump:** the header badge should go green ("Ultrix connected"). On the Router size page, check the driver stats. *Levels dumped* should list all 17 levels, and *outside configured size* should be 0. The log shows TX cmd 149 (extended dump). If a level gets no reply, the driver falls back to standard cmd 21 for that level, and if a level is still silent it interrogates each destination on it. Spot-check 3–4 cells against DashBoard. A cell showing `#n unmapped` means the physical source has no virtual source yet.
 5. **Verify the extended layout.** On the test destination, type a known source into **V**. In the log (or `curl -H "authorization: Bearer <token>" :8787/api/debug/frames`) the TX frame should be `10 02 82 00 00 DH DL SH SL <btc> <chk> 10 03`: `82` = cmd 130 extended connect, matrix 0, level 0, 0-based dest/src, big-endian. Check that the Ultrix answers with RX `84 …` (connected) carrying the same values and that the route appears in DashBoard on the right level.
-   - If the route lands on the wrong level or matrix, restart with `MATRIX_MODE_SWAP=1` and repeat.
+   - If the route lands on the wrong level or matrix, tick *Matrix-mode swap* on the Router connection page, save, and repeat.
    - If the dest and source are off by one or byte-swapped, save the hex lines and report them; the fix belongs in `src/swp08/messages.ts`.
 6. Repeat step 5 on **A1** and **A16** (level bytes `01` and `10`; `10` is DLE-stuffed as `10 10`), then use the **All levels** column with a test VS.
 7. **Outside change:** route the test destination from a hardware panel or DashBoard. The cell should update within a second; a subscribed cell should show as diverged and raise an alert.
 8. **Lock:** lock the test destination in Surge and try to route it. It should be reported as *held* and nothing should be sent.
 9. **Reconnect:** pull the network cable or disable the protocol session for about 10 s, then restore it. The badge should go red, then green, followed by a fresh tally dump.
-10. Turn off `SWP08_DEBUG` for normal operation.
+10. Untick *Debug frame logging* for normal operation.
 
 ## Layout
 
@@ -124,7 +137,7 @@ The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, s
 `GET /api/state` · `GET /api/log` · `POST /api/take {vdest, vsource, levels?}` → `{routed, skipped[], held[]}` ·
 `POST /api/vsources {name, levels?}` · `PATCH|DELETE /api/vsources/:id` · `PUT /api/vsources/:id/levels/:level {target|null}` ·
 `POST /api/vdests {name, levels?:{level:dest}}` · `PATCH|DELETE /api/vdests/:id` · `PUT /api/vdests/:id/levels/:level {dest|null}` ·
-`GET|PUT /api/config/size {sources, dests, matrix}` · `POST /api/resync` · `GET /api/config/{sources|dests}/csv` ·
+`GET|PUT /api/config/connection {host, port, matrixModeSwap, debugFrames, useSimulator}` (PUT reconnects; GET returns settings + status) · `GET|PUT /api/config/size {sources, dests, matrix}` · `POST /api/resync` · `GET /api/config/{sources|dests}/csv` ·
 `POST /api/config/{sources|dests}/import {csv, replace}` · `POST /api/config/{kind}/bulk {rows:[{name, levels}]}` · `POST /api/config/{kind}/generate {count?, prefix?}` ·
 `DELETE /api/subscriptions/:dest/:level` · `POST /api/divergence/:dest/:level {action}` ·
 `PUT /api/locks/:vdest {mode:'lock'|'protect'|null}` · `PUT /api/policy {policy}` · `WS /ws?token=` (snapshot plus events).

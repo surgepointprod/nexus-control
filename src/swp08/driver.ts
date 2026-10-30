@@ -36,28 +36,46 @@ export class Swp08Driver extends EventEmitter {
 
   constructor(private o: DriverOptions) { super(); this.backoff = o.reconnectMinMs ?? 500; }
 
+  /** connection status for the UI */
+  status = { lastError: null as string | null, lastErrorAt: null as string | null, lastConnectAt: null as string | null, lastDisconnectAt: null as string | null };
+  private retryTimer?: NodeJS.Timeout;
+  get target() { return { host: this.o.host, port: this.o.port, matrixModeSwap: !!this.o.matrixModeSwap, debugFrames: !!this.o.debugFrames }; }
+
   start() { this.stopped = false; this.connect(); }
-  stop() { this.stopped = true; this.sock?.destroy(); this.flushQueue(new Error("stopped")); }
+  stop() { this.stopped = true; clearTimeout(this.retryTimer); clearTimeout(this.ackTimer); this.inflight = undefined; this.sock?.destroy(); this.flushQueue(new Error("stopped")); }
+  /** Apply new connection settings live: drop the current socket, then connect to the new target. */
+  reconfigure(n: { host: string; port: number; matrixModeSwap?: boolean; debugFrames?: boolean }) {
+    this.stop();
+    this.o.host = n.host; this.o.port = n.port; this.o.matrixModeSwap = !!n.matrixModeSwap; this.o.debugFrames = !!n.debugFrames;
+    this.status.lastError = null; this.status.lastErrorAt = null; this.backoff = this.o.reconnectMinMs ?? 500;
+    if (this.up) { this.up = false; this.emit("state", false); }
+    this.start();
+  }
+
+  private noteError(m: string) { this.status.lastError = m; this.status.lastErrorAt = new Date().toISOString(); this.emit("status"); }
 
   private connect() {
-    const s = net.createConnection({ host: this.o.host, port: this.o.port });
+    const s = net.createConnection({ host: this.o.host, port: this.o.port, timeout: 5000 });
+    s.on("timeout", () => { if (!this.up) { this.noteError(`connect timeout to ${this.o.host}:${this.o.port}`); s.destroy(); } });
     this.sock = s; this.parser = new FrameParser();
     s.setNoDelay(true);
     s.on("connect", () => {
-      this.up = true; this.backoff = this.o.reconnectMinMs ?? 500;
+      if (s !== this.sock) return;
+      this.up = true; this.status.lastConnectAt = new Date().toISOString(); this.status.lastError = null; this.backoff = this.o.reconnectMinMs ?? 500;
       this.emit("state", true);
       this.resync().catch(() => {});
     });
-    s.on("data", (c: Buffer) => this.onData(c));
-    s.on("error", () => {});
+    s.on("data", (c: Buffer) => { if (s === this.sock) this.onData(c); });
+    s.on("error", (e: any) => this.noteError(`${e.code ?? "error"}: ${e.message}`));
     s.on("close", () => {
+      if (s !== this.sock) return;
       const was = this.up; this.up = false;
-      if (was) this.emit("state", false);
+      if (was) { this.status.lastDisconnectAt = new Date().toISOString(); this.emit("state", false); }
       clearTimeout(this.ackTimer);
       if (this.inflight) { this.queue.unshift(this.inflight); this.inflight = undefined; }
       if (this.stopped) return;
       this.stats.reconnects++;
-      setTimeout(() => this.connect(), this.backoff);
+      this.retryTimer = setTimeout(() => this.connect(), this.backoff);
       this.backoff = Math.min(this.backoff * 2, this.o.reconnectMaxMs ?? 5000);
     });
   }
