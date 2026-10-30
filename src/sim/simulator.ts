@@ -10,6 +10,8 @@ export class UltrixSimulator {
   log: string[] = [];
   /** test hook: NAK the next N frames */
   nakNext = 0;
+  /** test hooks: delay every ACK by ackDelayMs; noAck = never ACK (some router IP ports) */
+  ackDelayMs = 0; noAck = false;
 
   /**
    * dumpMode: how the sim answers tally dump requests — "ext" (151 to 149), "std" (ignores 149, answers 21 with cmd 23),
@@ -47,7 +49,7 @@ export class UltrixSimulator {
       for (const it of p.push(chunk)) {
         if (it.type !== "message") { if (it.type === "error") s.write(NAK_FRAME); continue; }
         if (this.nakNext > 0) { this.nakNext--; s.write(NAK_FRAME); continue; }
-        s.write(ACK_FRAME);
+        if (!this.noAck) { if (this.ackDelayMs) setTimeout(() => s.write(ACK_FRAME), this.ackDelayMs); else s.write(ACK_FRAME); }
         const m = decode(it.data);
         this.log.push(m.kind);
         if (m.kind === "connect") this.apply(m.xpt.level, m.xpt.dest, m.xpt.src);

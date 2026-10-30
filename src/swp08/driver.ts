@@ -5,7 +5,7 @@ import { decode, ext, std, Xpt, Opts } from "./messages.js";
 
 export interface DriverOptions extends Opts {
   host: string; port: number; matrix?: number; levels: number;
-  ackTimeoutMs?: number; dumpWaitMs?: number; debugFrames?: boolean; frameLogSize?: number; retries?: number; reconnectMinMs?: number; reconnectMaxMs?: number;
+  ackTimeoutMs?: number; dumpWaitMs?: number; debugFrames?: boolean; frameLogSize?: number; retries?: number; window?: number; reconnectMinMs?: number; reconnectMaxMs?: number;
 }
 
 /**
@@ -16,8 +16,11 @@ export class Swp08Driver extends EventEmitter {
   private sock?: net.Socket;
   private parser = new FrameParser();
   private queue: { frame: Buffer; tries: number; resolve: () => void; reject: (e: Error) => void }[] = [];
-  private inflight?: (typeof this.queue)[0];
+  /** frames written and awaiting ACK, oldest first (SW-P-08 ACKs arrive in order over TCP) */
+  private outstanding: (typeof this.queue) = [];
   private ackTimer?: NodeJS.Timeout;
+  /** false once we've seen the router not ACK at all (some Ultrix IP ports don't): then frames are fire-and-forget */
+  private routerAcks = true; private ackSeen = false;
   private backoff: number;
   private stopped = false;
   up = false;
@@ -37,12 +40,12 @@ export class Swp08Driver extends EventEmitter {
   constructor(private o: DriverOptions) { super(); this.backoff = o.reconnectMinMs ?? 500; }
 
   /** connection status for the UI */
-  status = { lastError: null as string | null, lastErrorAt: null as string | null, lastConnectAt: null as string | null, lastDisconnectAt: null as string | null };
+  status = { lastError: null as string | null, lastErrorAt: null as string | null, lastConnectAt: null as string | null, lastDisconnectAt: null as string | null, acks: true as boolean };
   private retryTimer?: NodeJS.Timeout;
   get target() { return { host: this.o.host, port: this.o.port, matrixModeSwap: !!this.o.matrixModeSwap, debugFrames: !!this.o.debugFrames }; }
 
   start() { this.stopped = false; this.connect(); }
-  stop() { this.stopped = true; clearTimeout(this.retryTimer); clearTimeout(this.ackTimer); this.inflight = undefined; this.sock?.destroy(); this.flushQueue(new Error("stopped")); }
+  stop() { this.stopped = true; clearTimeout(this.retryTimer); clearTimeout(this.ackTimer); this.sock?.destroy(); this.flushQueue(new Error("stopped")); }
   /** Apply new connection settings live: drop the current socket, then connect to the new target. */
   reconfigure(n: { host: string; port: number; matrixModeSwap?: boolean; debugFrames?: boolean }) {
     this.stop();
@@ -61,7 +64,7 @@ export class Swp08Driver extends EventEmitter {
     s.setNoDelay(true);
     s.on("connect", () => {
       if (s !== this.sock) return;
-      this.up = true; this.status.lastConnectAt = new Date().toISOString(); this.status.lastError = null; this.backoff = this.o.reconnectMinMs ?? 500;
+      this.ackSeen = false; this.routerAcks = true; this.up = true; this.status.lastConnectAt = new Date().toISOString(); this.status.lastError = null; this.backoff = this.o.reconnectMinMs ?? 500;
       this.emit("state", true);
       this.resync().catch(() => {});
     });
@@ -72,7 +75,7 @@ export class Swp08Driver extends EventEmitter {
       const was = this.up; this.up = false;
       if (was) { this.status.lastDisconnectAt = new Date().toISOString(); this.emit("state", false); }
       clearTimeout(this.ackTimer);
-      if (this.inflight) { this.queue.unshift(this.inflight); this.inflight = undefined; }
+      this.queue.unshift(...this.outstanding); this.outstanding = [];
       if (this.stopped) return;
       this.stats.reconnects++;
       this.retryTimer = setTimeout(() => this.connect(), this.backoff);
@@ -111,29 +114,47 @@ export class Swp08Driver extends EventEmitter {
     });
   }
 
+  /** Write queued frames back-to-back (up to `window` un-ACKed), instead of one-per-ACK round-trip: a multi-level
+   *  take reaches the router as one burst. ACK/NAK are matched to the oldest outstanding frame. */
   private pump() {
-    if (this.inflight || !this.up || !this.queue.length) return;
-    const item = (this.inflight = this.queue.shift()!);
-    item.tries++; this.stats.tx++;
-    this.sock!.write(item.frame); this.trace("TX", item.frame);
-    this.ackTimer = setTimeout(() => { this.stats.timeouts++; this.retry(); }, this.o.ackTimeoutMs ?? 1000);
+    if (!this.up) return;
+    const win = this.o.window ?? 32;
+    while (this.queue.length && this.outstanding.length < win) {
+      const item = this.queue.shift()!;
+      item.tries++; this.stats.tx++;
+      this.sock!.write(item.frame); this.trace("TX", item.frame);
+      if (this.routerAcks) this.outstanding.push(item); else item.resolve();
+    }
+    this.armTimer();
   }
-
+  private armTimer() {
+    clearTimeout(this.ackTimer);
+    if (this.outstanding.length) this.ackTimer = setTimeout(() => this.onAckTimeout(), this.o.ackTimeoutMs ?? 1000);
+  }
+  private onAckTimeout() {
+    this.stats.timeouts++;
+    if (!this.ackSeen) {
+      // never had a single ACK on this connection: the router doesn't ACK. Treat what we sent as delivered (tallies confirm).
+      this.routerAcks = false; this.status.acks = false; this.emit("status");
+      const sent = this.outstanding; this.outstanding = []; sent.forEach((i) => i.resolve()); this.pump(); return;
+    }
+    this.retry();
+  }
+  /** NAK / timeout: resend everything outstanding, in order (the oldest is the one the router rejected or lost). */
   private retry() {
-    const item = this.inflight; if (!item) return;
-    this.inflight = undefined; clearTimeout(this.ackTimer);
-    if (item.tries > (this.o.retries ?? 3)) item.reject(new Error("no ACK"));
-    else this.queue.unshift(item);
+    const items = this.outstanding; this.outstanding = []; clearTimeout(this.ackTimer);
+    const again = items.filter((i) => { if (i.tries > (this.o.retries ?? 3)) { i.reject(new Error("no ACK")); return false; } return true; });
+    this.queue.unshift(...again);
     this.pump();
   }
 
-  private flushQueue(e: Error) { for (const q of this.queue) q.reject(e); this.queue = []; this.inflight?.reject(e); this.inflight = undefined; }
+  private flushQueue(e: Error) { for (const q of [...this.outstanding, ...this.queue]) q.reject(e); this.queue = []; this.outstanding = []; }
 
   private onData(chunk: Buffer) {
     this.trace("RX", chunk);
     for (const it of this.parser.push(chunk)) {
-      if (it.type === "ack") { clearTimeout(this.ackTimer); const i = this.inflight; this.inflight = undefined; i?.resolve(); this.pump(); }
-      else if (it.type === "nak") { this.stats.naks++; this.retry(); }
+      if (it.type === "ack") { this.ackSeen = true; if (!this.routerAcks) { this.routerAcks = true; this.status.acks = true; } this.outstanding.shift()?.resolve(); this.armTimer(); this.pump(); }
+      else if (it.type === "nak") { this.ackSeen = true; this.stats.naks++; const i = this.outstanding.shift(); if (i) { if (i.tries > (this.o.retries ?? 3)) i.reject(new Error("NAK")); else this.queue.unshift(i); } this.pump(); }
       else if (it.type === "error") this.sock?.write(NAK_FRAME);
       else {
         this.stats.rx++;

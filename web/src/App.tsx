@@ -80,16 +80,18 @@ function Main() {
       setMsg({ text: `Nothing routed — ${plan.errors[0].error}${plan.errors.length > 1 ? ` (+${plan.errors.length - 1} more)` : ""}`, error: true });
       return false;
     }
-    let routed = 0; const held: string[] = [], skipped: string[] = [];
+    let routed = 0; const held: string[] = [], skipped: string[] = [], lines: string[] = [];
+    const lvNames = (ls: { level: number }[]) => ls.map((x) => state.levels[x.level]).join(", ");
     for (const t of plan.takes) {
       try {
         const r = await api("POST", "/api/take", { ...t, panel: "web" });
         routed += r.routed.length;
+        if (r.routed.length) lines.push(`${vsName(state, t.vsource)} → ${vdName(state, t.vdest)}: ${lvNames(r.routed)}`);
         r.held.forEach((h: any) => held.push(`${vdName(state, t.vdest)} ${state.levels[h.level]} (${h.reason})`));
-        r.skipped.forEach((s: any) => skipped.push(s.reason));
+        r.skipped.forEach((s: any) => skipped.push(`${state.levels[s.level]} (${s.reason})`));
       } catch (e: any) { setMsg({ text: e.message, error: true }); return false; }
     }
-    setMsg({ text: `TAKE: ${routed} crosspoint(s)` + (held.length ? ` · held: ${held.join(", ")}` : "") + (skipped.length ? ` · skipped: ${skipped.join(", ")}` : ""), error: held.length > 0 });
+    setMsg({ text: `TAKE: ${routed} crosspoint(s)` + (lines.length ? ` — routed ${lines.join("; ")}` : "") + (held.length ? ` · held: ${held.join(", ")}` : "") + (skipped.length ? ` · skipped ${skipped.length}: ${skipped.join(", ")}` : ""), error: held.length > 0 || routed === 0 });
     return true;
   }, [state]);
 

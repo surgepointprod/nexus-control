@@ -59,9 +59,17 @@ try {
   ok("All-levels column routes + subscribes every level both sides map; cells show the virtual source");
 
   await typeInto(page, VD[4], "all", "SRC 012");
-  await page.waitForFunction(() => /skipped: DST 005 has no A2 destination/.test(document.querySelector("[data-testid=msg]")?.textContent ?? ""));
+  await page.waitForFunction(() => /skipped 1: A2 \(DST 005 has no A2 destination\)/.test(document.querySelector("[data-testid=msg]")?.textContent ?? ""));
   await page.waitForSelector(`${cellSel(VD[4], 2)}.nolvl`);
   ok(`levels a virtual destination lacks are skipped and reported: ${(await msg(page))?.slice(0, 90)}…`);
+
+  // Regression: All-levels take on a router with real ACK latency must land every level in one burst.
+  s.sim.ackDelayMs = 150; const t0 = Date.now();
+  await typeInto(page, VD[5], "all", "SRC 015");
+  await waitFor(() => s.sim.xpt.every((row) => row[5] === 14), 1200, "all 17 levels in one burst");
+  const burstMs = Date.now() - t0; s.sim.ackDelayMs = 0;
+  await page.waitForFunction(() => /TAKE: 17 crosspoint\(s\) — routed SRC 015 → DST 006: V, A1, .*A16/.test(document.querySelector("[data-testid=msg]")?.textContent ?? ""), null, { timeout: 3000 });
+  ok(`All-levels take with 150 ms ACK latency: all 17 levels routed in ${burstMs} ms; summary names the levels`);
 
   const before = s.sim.xpt[0][3];
   await typeInto(page, VD[3], 0, "NOPE 99");

@@ -20,6 +20,32 @@ async function setup(sources = 300, dests = 300, dumpMode: "ext" | "std" | "none
 }
 
 describe("driver ↔ simulator over TCP", () => {
+  // Regression (All-levels take on the real Ultrix): crosspoints for every level must go out back-to-back, not one per ACK round-trip.
+  const burst = async (drv: Swp08Driver, tally: Map<string, number>) => {
+    const t0 = Date.now();
+    const sent = Array.from({ length: 17 }, (_, l) => drv.connectXpt(l, 100, 200 + l));
+    await waitFor(() => Array.from({ length: 17 }, (_, l) => tally.get(`${l}:100`) === 200 + l).every(Boolean), 2000);
+    const ms = Date.now() - t0; await Promise.all(sent); return ms;
+  };
+  it("17-level take with 150 ms ACK latency lands on every level in one burst", async () => {
+    const { sim, drv, tally } = await setup(); sim.ackDelayMs = 150;
+    const ms = await burst(drv, tally);
+    expect(ms).toBeLessThan(150 * 3); // stop-and-wait would need 17 × 150 ms
+    expect(drv.stats.timeouts).toBe(0);
+  });
+  it("router that never ACKs: all 17 levels still routed promptly, no duplicate storms", async () => {
+    const sim = new UltrixSimulator({ sources: 300, dests: 300, levels: 17 }); sim.noAck = true; const port = await sim.listen(0);
+    const drv = new Swp08Driver({ host: "127.0.0.1", port, levels: 17, reconnectMinMs: 50, ackTimeoutMs: 200, dumpWaitMs: 50 });
+    const tally = new Map<string, number>(); drv.on("connected", (x) => tally.set(`${x.level}:${x.dest}`, x.src));
+    drv.start(); cleanup.push(() => sim.close(), () => drv.stop());
+    await waitFor(() => drv.status.acks === false, 8000);
+    const ms = await burst(drv, tally);
+    expect(ms).toBeLessThan(300);
+  });
+  it("NAK mid-burst: the NAKed crosspoint is resent and every level still lands", async () => {
+    const { sim, drv, tally } = await setup(); sim.nakNext = 1;
+    await burst(drv, tally); expect(drv.stats.naks).toBe(1);
+  });
   it("falls back to the standard dump (21→23) when the router ignores the extended request", async () => {
     const { tally, drv } = await setup(300, 300, "std");
     await waitFor(() => tally.size === 16 * 300); expect(tally.get("15:299")).toBe(299);
