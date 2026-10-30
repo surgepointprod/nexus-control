@@ -38,3 +38,4 @@ aside{width:300px;border-left:1px solid #333;padding:8px;overflow:auto;font-size
 .xc.namecol{font-weight:600;color:#e6e6e6}
 .cfg-size{display:flex;gap:16px;align-items:end;padding:16px;flex-wrap:wrap} .cfg-size label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:#aaa}
 .cfg-size input{width:90px} .cfg-note{padding:0 16px;color:#999;font-size:12px;max-width:900px;line-height:1.5}
+.srv-down{background:#8a2a2a;color:#fff;padding:8px 14px;font-size:13px}

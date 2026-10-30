@@ -151,3 +151,10 @@ All ports and levels are 0-based in the API; the UI shows them 1-based.
 - WebSocket pushes a full snapshot (throttled to 50 ms) after changes. That is fine for MVP sizes, but large matrices need deltas.
 - Only one router connection; no redundant router or controller.
 - The driver emits `resynced` when the dump requests are ACKed. The last level's dump frames can arrive slightly after that.
+
+## Troubleshooting: page stuck on "Connecting…" / 404
+
+- **Open http://localhost:8787 (or http://127.0.0.1:8787).** By default the server binds `HOST=localhost`, which covers IPv4 and IPv6 loopback (macOS resolves `localhost` to `::1`).
+- **To reach it from other machines:** `HOST=0.0.0.0 SURGE_PASSWORD=<something> npm start`, then browse to `http://<this-machine-ip>:8787`. Set a real password first, because the default is admin/surge.
+- **404 / "web UI not built":** run `npm start` inside the surge-router folder. It builds the UI. Paths now resolve from the repo, so the working directory no longer matters.
+- **"Connecting…" forever (older versions):** this was caused by a saved login token from a different database. The UI now checks the token over HTTP and drops you back to sign-in. If the server itself is down, a red "can't reach the Surge Router server" banner appears and the UI keeps retrying. On an old build, hard-reload or clear the site's storage.

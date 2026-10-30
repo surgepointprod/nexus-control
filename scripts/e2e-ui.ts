@@ -188,6 +188,24 @@ try {
     await page.waitForSelector("[data-testid=conn-error]:has-text('ECONNREFUSED')", { timeout: 6000 });
     ok("Router connection: dropped router shows disconnected + last error");
   } finally { await other.close().catch(() => {}); }
+
+  // ---- Regression: page must never hang on "Connecting…"
+  const port = new URL(s.base()).port;
+  const p6 = await browser.newPage();
+  await p6.goto(`http://[::1]:${port}/`); await p6.waitForSelector('input[type="password"]', { timeout: 5000 });
+  ok("IPv6 loopback (macOS 'localhost' → ::1) reaches the server");
+  await p6.evaluate(() => localStorage.setItem("surge.token", "stale-token-from-another-database")); await p6.reload();
+  await p6.waitForSelector('input[type="password"]', { timeout: 5000 });
+  ok("stale saved token → sign-in page instead of endless 'Connecting…'");
+  await p6.fill('input[type="password"]', "surge"); await p6.click("button.primary");
+  await p6.waitForSelector("[data-testid=tab-grid]", { timeout: 5000 });
+  await s.call("PUT", "/api/config/connection", { host: "127.0.0.1", port: 1, useSimulator: false });
+  await p6.reload(); await p6.waitForSelector("text=Ultrix offline", { timeout: 5000 });
+  ok("router offline: UI still loads the grid and shows 'Ultrix offline'");
+  await s.app.stop();
+  await p6.waitForSelector("[data-testid=server-unreachable]", { timeout: 6000 });
+  ok("server stopped: visible 'can't reach the Surge Router server' banner");
+  await p6.close();
   console.log(`\nUI E2E PASSED (${pass} checks)`);
 } catch (e) { console.error(e); console.log(`\nUI E2E FAILED after ${pass} checks`); process.exitCode = 1; }
-finally { await browser.close(); await s.stop(); }
+finally { await browser.close(); await s.stop().catch(() => {}); }

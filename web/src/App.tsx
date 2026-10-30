@@ -18,24 +18,39 @@ function Login({ onToken }: { onToken: (t: string) => void }) {
     <button className="primary">Sign in</button><div style={{ color: "#e74c3c" }}>{err}</div></form>;
 }
 
+const logout = () => { setToken(""); location.reload(); };
+
 function useLiveState() {
   const [state, setState] = useState<State | null>(null);
   const [alerts, setAlerts] = useState<{ severity: string; message: string; ts: number }[]>([]);
+  /** null = fine; otherwise a visible "server unreachable" message (the router being offline is NOT this) */
+  const [conn, setConn] = useState<string | null>(null);
   useEffect(() => {
-    let ws: WebSocket, closed = false;
+    let ws: WebSocket | undefined, closed = false, tries = 0, timer: any;
+    // Bootstrap over plain HTTP first: a stale/invalid token gets a 401 here → back to the login page
+    // (a WebSocket rejected with 401 only reports a generic close, which used to retry forever on "Connecting…").
+    const boot = async () => {
+      try {
+        const r = await fetch("/api/state", { headers: { authorization: `Bearer ${token}` } });
+        if (r.status === 401) { logout(); return; }
+        if (!r.ok) throw new Error(`server answered HTTP ${r.status}`);
+        setState(await r.json()); setConn(null); tries = 0; open();
+      } catch (x: any) { retry(`Can't reach the Surge Router server at ${location.host} (${x.message ?? x}). Is it running? Retrying…`); }
+    };
+    const retry = (why: string) => { if (closed) return; tries++; setConn(why); timer = setTimeout(boot, Math.min(1000 * tries, 5000)); };
     const open = () => {
       ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?token=${encodeURIComponent(token)}`);
       ws.onmessage = (m) => {
         const msg = JSON.parse(m.data);
-        if (msg.type === "snapshot") setState(msg.state);
+        if (msg.type === "snapshot") { setState(msg.state); setConn(null); }
         else if (msg.event.type === "alert") setAlerts((a) => [{ ...msg.event, ts: Date.now() }, ...a].slice(0, 50));
       };
-      ws.onclose = () => { if (!closed) setTimeout(open, 1000); };
+      ws.onclose = () => { if (!closed) retry(`Lost the live connection to the Surge Router server at ${location.host}. Reconnecting…`); };
     };
-    open();
-    return () => { closed = true; ws?.close(); };
+    boot();
+    return () => { closed = true; clearTimeout(timer); ws?.close(); };
   }, []);
-  return { state, alerts, setAlerts };
+  return { state, alerts, setAlerts, conn };
 }
 
 /** cell errors that clear themselves */
@@ -50,7 +65,7 @@ function useFlash() {
 type Tab = "grid" | "sources" | "dests" | "size" | "conn";
 
 function Main() {
-  const { state, alerts, setAlerts } = useLiveState();
+  const { state, alerts, setAlerts, conn } = useLiveState();
   const [tab, setTab] = useState<Tab>("grid");
   const [destQ, setDestQ] = useState("");
   const [presetMode, setPresetMode] = useState(false);
@@ -93,11 +108,13 @@ function Main() {
     window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k);
   }, [take, presets]);
 
-  if (!state) return <div style={{ padding: 20 }}>Connecting…</div>;
+  if (!state) return <div style={{ padding: 20 }} data-testid="loading">{conn ? <div className="srv-down" data-testid="server-unreachable">⚠ {conn}</div> : "Connecting to the Surge Router server…"}
+    <p><button onClick={logout}>Back to sign-in</button></p></div>;
   const presetView = new Map([...presets].map(([k, e]) => [k, e.text]));
   const T = (id: Tab, label: string) => <button className={tab === id ? "on" : ""} data-testid={`tab-${id}`} onClick={() => { setTab(id); setMsg({ text: "" }); }}>{label}</button>;
 
   return <>
+    {conn && <div className="srv-down" data-testid="server-unreachable">⚠ {conn}</div>}
     <header>
       <h1>⚡ Surge Router</h1>
       <span className={`pill ${state.routerUp ? "up" : "down"}`} title={state.connection ? `${state.connection.target.host}:${state.connection.target.port}` : ""}>{state.connection?.simulator ? "Simulator" : "Ultrix"} {state.routerUp ? "connected" : "offline"}</span>
@@ -108,7 +125,7 @@ function Main() {
       <span style={{ flex: 1 }} />
       <label>External change policy <select value={state.policy} onChange={(e) => api("PUT", "/api/policy", { policy: e.target.value })}>
         <option value="flag">flag</option><option value="follow">follow</option><option value="reassert">reassert</option></select></label>
-      <button onClick={() => { setToken(""); location.reload(); }}>Sign out</button>
+      <button onClick={logout}>Sign out</button>
     </header>
     <div className="bar">
       {tab === "grid" && <>

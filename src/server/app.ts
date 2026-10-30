@@ -13,7 +13,7 @@ import { importCsv, importRows, toCsv, Kind } from "../engine/csv.js";
 export interface AppConfig {
   routerHost: string; routerPort: number; sources: number; dests: number; levels: number;
   /** sources/dests are only the initial router size for a new (or v1-migrated) database; afterwards it is set on the Configuration page */
-  dbFile?: string; dumpWaitMs?: number; httpPort: number; user: string; password: string; webDist?: string; matrixModeSwap?: boolean; debugFrames?: boolean;
+  dbFile?: string; dumpWaitMs?: number; httpPort: number; user: string; password: string; webDist?: string; host?: string; matrixModeSwap?: boolean; debugFrames?: boolean;
   /** first-start default for "Use built-in simulator" (connection settings in the DB win afterwards) */
   useSimulator?: boolean; simPort?: number;
 }
@@ -166,7 +166,11 @@ export async function buildApp(cfg: AppConfig) {
   });
   app.put("/api/policy", async (req) => { const p = (req.body as any)?.policy; if (!["flag", "follow", "reassert"].includes(p)) throw new Error("bad policy"); engine.setPolicy(p); return { ok: true }; });
 
-  if (cfg.webDist && fs.existsSync(cfg.webDist)) {
+  if (cfg.webDist && !fs.existsSync(path.join(cfg.webDist, "index.html"))) {
+    // UI not built: say so instead of a bare 404
+    app.setNotFoundHandler((req, reply) => (req.url.startsWith("/api/") ? reply.code(404).send({ error: "not found" })
+      : reply.code(503).type("text/html").send(`<h2>Surge Router: web UI not built</h2><p>No <code>${path.resolve(cfg.webDist!)}/index.html</code>. Run <code>npm start</code> (or <code>npm run build:web</code>) inside the surge-router folder.</p>`)));
+  } else if (cfg.webDist) {
     await app.register(fstatic, { root: path.resolve(cfg.webDist) });
     app.setNotFoundHandler((req, reply) => (req.url.startsWith("/api/") ? reply.code(404).send({ error: "not found" }) : reply.sendFile("index.html")));
   }
@@ -191,7 +195,7 @@ export async function buildApp(cfg: AppConfig) {
 
   return {
     app, engine, driver, store, auth, get sim() { return sim; },
-    async start() { await ensureSim(conn.useSimulator); driver.reconfigure(target()); await app.listen({ port: cfg.httpPort, host: "127.0.0.1" }); return (app.server.address() as any).port as number; },
+    async start() { await ensureSim(conn.useSimulator); driver.reconfigure(target()); await app.listen({ port: cfg.httpPort, host: cfg.host ?? "127.0.0.1" }); return (app.server.address() as any).port as number; },
     async stop() { driver.stop(); await ensureSim(false); for (const c of wss.clients) c.terminate(); await app.close(); store.flush(); },
   };
 }

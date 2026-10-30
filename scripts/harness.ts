@@ -8,7 +8,7 @@ export async function startStack(opts: { sources?: number; dests?: number; appSi
   const { sources, dests } = opts.appSize ?? { sources: simSources, dests: simDests };
   const sim = new UltrixSimulator({ sources: simSources, dests: simDests, levels: 17, dumpMode: opts.dumpMode }); const simPort = await sim.listen(0);
   const dbFile = opts.dbFile ?? path.join(fs.mkdtempSync(path.join(os.tmpdir(), "surge-")), "surge.db");
-  const mk = () => buildApp({ routerHost: "127.0.0.1", routerPort: simPort, sources, dests, levels: 17, dbFile, httpPort: opts.httpPort ?? 0, user: "admin", password: "surge", webDist: "web/dist", dumpWaitMs: 300 });
+  const mk = () => buildApp({ routerHost: "127.0.0.1", routerPort: simPort, sources, dests, levels: 17, dbFile, httpPort: opts.httpPort ?? 0, user: "admin", password: "surge", webDist: "web/dist", dumpWaitMs: 300, host: "localhost" });
   let a = await mk(); let port = await a.start();
   const base = () => `http://127.0.0.1:${port}`;
   let token = "";
