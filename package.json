@@ -1,0 +1,46 @@
+{
+  "name": "surge-router",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "start": "npm run build:web && concurrently -n sim,server -c cyan,green \"tsx src/sim/main.ts\" \"tsx src/server/main.ts\"",
+    "dev": "concurrently -n sim,server,web \"tsx src/sim/main.ts\" \"tsx watch src/server/main.ts\" \"vite web\"",
+    "build:web": "vite build web",
+    "sim": "tsx src/sim/main.ts",
+    "server": "tsx src/server/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc",
+    "e2e": "tsx scripts/e2e.ts",
+    "screenshot": "tsx scripts/screenshot.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/sql.js": "^1.4.11",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.1.2",
+    "ag-grid-community": "^36.2.0",
+    "ag-grid-react": "^36.2.0",
+    "concurrently": "^9.2.5",
+    "playwright": "^1.64.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@fastify/static": "^10.1.8",
+    "fastify": "^5.12.7",
+    "sql.js": "^1.15.2",
+    "ws": "^8.22.0"
+  }
+}

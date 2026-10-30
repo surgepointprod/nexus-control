@@ -1,0 +1,9 @@
+export let token = localStorage.getItem("surge.token") ?? "";
+export function setToken(t: string) { token = t; localStorage.setItem("surge.token", t); }
+export async function api(method: string, path: string, body?: unknown) {
+  const r = await fetch(path, { method, headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== "/api/login") { setToken(""); location.reload(); }
+  if (!r.ok) throw new Error(j.error ?? r.statusText);
+  return j;
+}

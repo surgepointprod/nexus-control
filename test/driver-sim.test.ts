@@ -1,0 +1,48 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { UltrixSimulator } from "../src/sim/simulator.js";
+import { Swp08Driver } from "../src/swp08/driver.js";
+
+const waitFor = async (fn: () => boolean, ms = 3000) => { const t = Date.now(); while (!fn()) { if (Date.now() - t > ms) throw new Error("timeout"); await new Promise((r) => setTimeout(r, 10)); } };
+let cleanup: (() => any)[] = [];
+afterEach(async () => { for (const c of cleanup.reverse()) await c(); cleanup = []; });
+
+async function setup(sources = 300, dests = 300) {
+  const sim = new UltrixSimulator({ sources, dests, levels: 17 }); const port = await sim.listen(0);
+  const drv = new Swp08Driver({ host: "127.0.0.1", port, levels: 17, reconnectMinMs: 50, ackTimeoutMs: 200 });
+  const tally = new Map<string, number>();
+  drv.on("connected", (x) => tally.set(`${x.level}:${x.dest}`, x.src));
+  drv.on("dump", (l, f, s: number[]) => s.forEach((v, i) => tally.set(`${l}:${f + i}`, v)));
+  let resyncs = 0; drv.on("resynced", () => resyncs++);
+  drv.start();
+  cleanup.push(() => sim.close(), () => drv.stop());
+  await waitFor(() => resyncs > 0);
+  return { sim, drv, tally, resyncs: () => resyncs };
+}
+
+describe("driver ↔ simulator over TCP", () => {
+  it("tally dump on connect covers all 17 levels and >255 dests", async () => {
+    const { tally } = await setup();
+    await waitFor(() => tally.size === 17 * 300); expect(tally.get("16:299")).toBe(299);
+  });
+  it("connect is ACKed and confirmed by Connected (extended, 16-bit)", async () => {
+    const { sim, drv, tally } = await setup();
+    await drv.connectXpt(5, 290, 270);
+    await waitFor(() => tally.get("5:290") === 270);
+    expect(sim.xpt[5][290]).toBe(270);
+  });
+  it("retries after NAK", async () => {
+    const { sim, drv } = await setup();
+    sim.nakNext = 2; await drv.connectXpt(0, 1, 2);
+    expect(sim.xpt[0][1]).toBe(2); expect(drv.stats.naks).toBe(2);
+  });
+  it("sees external changes from other panels", async () => {
+    const { sim, tally } = await setup();
+    sim.externalRoute(3, 10, 42); await waitFor(() => tally.get("3:10") === 42);
+  });
+  it("reconnects and resyncs with a tally dump", async () => {
+    const { sim, drv, tally, resyncs } = await setup();
+    sim.kick(); sim.xpt[2][7] = 123; // change while disconnected (no broadcast)
+    await waitFor(() => resyncs() >= 2);
+    expect(tally.get("2:7")).toBe(123); expect(drv.stats.reconnects).toBeGreaterThan(0);
+  });
+});

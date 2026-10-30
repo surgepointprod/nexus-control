@@ -1,0 +1,13 @@
+*{box-sizing:border-box} body{margin:0;font:13px system-ui,sans-serif;background:#14161a;color:#e6e6e6}
+header{display:flex;gap:12px;align-items:center;padding:8px 12px;background:#1d2026;border-bottom:1px solid #333}
+header h1{font-size:15px;margin:0 12px 0 0} .pill{padding:2px 8px;border-radius:10px;font-size:11px}
+.up{background:#1f6f3a}.down{background:#8a2a2a} button{background:#2b3240;color:#eee;border:1px solid #445;border-radius:4px;padding:4px 10px;cursor:pointer}
+button.primary{background:#c0392b;border-color:#e74c3c;font-weight:600} button.on{background:#2d6cdf;border-color:#5b8def}
+input,select{background:#0f1115;color:#eee;border:1px solid #445;border-radius:4px;padding:4px 6px}
+.bar{display:flex;gap:6px;align-items:center;padding:6px 12px;flex-wrap:wrap;border-bottom:1px solid #2a2d33}
+.levels button{padding:2px 7px;font-size:11px} main{display:flex;height:calc(100vh - 92px)} .grid{flex:1}
+aside{width:300px;border-left:1px solid #333;padding:8px;overflow:auto;font-size:12px} aside h3{margin:8px 0 4px;font-size:12px;color:#aaa}
+.alert{padding:4px;border-left:3px solid #e6a23c;margin:3px 0;background:#1d2026}.alert.error{border-color:#e74c3c}
+.xp{display:block;text-align:center;font-size:14px;cursor:pointer}.xp.on{color:#3ddc84}.xp.preset{background:#b8860b55;outline:1px solid #e6c34a}
+.login{max-width:300px;margin:120px auto;display:flex;flex-direction:column;gap:8px}
+.tag{font-size:10px;padding:1px 5px;border-radius:3px;margin-left:4px}.tag.sub{background:#284d7a}.tag.div{background:#8a5a00}.tag.lock{background:#7a2828}.tag.pend{background:#555}

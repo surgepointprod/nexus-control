@@ -1,0 +1,107 @@
+import net from "node:net";
+import { EventEmitter } from "node:events";
+import { encodeFrame, FrameParser, ACK_FRAME, NAK_FRAME } from "./codec.js";
+import { decode, ext, Xpt, Opts } from "./messages.js";
+
+export interface DriverOptions extends Opts {
+  host: string; port: number; matrix?: number; levels: number;
+  ackTimeoutMs?: number; retries?: number; reconnectMinMs?: number; reconnectMaxMs?: number;
+}
+
+/**
+ * SW-P-08 TCP client driver. Events:
+ *  'state' (up:boolean) · 'connected' (Xpt) from router · 'dump' (level, firstDest, srcs) · 'resynced'
+ */
+export class Swp08Driver extends EventEmitter {
+  private sock?: net.Socket;
+  private parser = new FrameParser();
+  private queue: { frame: Buffer; tries: number; resolve: () => void; reject: (e: Error) => void }[] = [];
+  private inflight?: (typeof this.queue)[0];
+  private ackTimer?: NodeJS.Timeout;
+  private backoff: number;
+  private stopped = false;
+  up = false;
+  stats = { tx: 0, rx: 0, naks: 0, timeouts: 0, reconnects: 0 };
+
+  constructor(private o: DriverOptions) { super(); this.backoff = o.reconnectMinMs ?? 500; }
+
+  start() { this.stopped = false; this.connect(); }
+  stop() { this.stopped = true; this.sock?.destroy(); this.flushQueue(new Error("stopped")); }
+
+  private connect() {
+    const s = net.createConnection({ host: this.o.host, port: this.o.port });
+    this.sock = s; this.parser = new FrameParser();
+    s.setNoDelay(true);
+    s.on("connect", () => {
+      this.up = true; this.backoff = this.o.reconnectMinMs ?? 500;
+      this.emit("state", true);
+      this.resync().catch(() => {});
+    });
+    s.on("data", (c: Buffer) => this.onData(c));
+    s.on("error", () => {});
+    s.on("close", () => {
+      const was = this.up; this.up = false;
+      if (was) this.emit("state", false);
+      clearTimeout(this.ackTimer);
+      if (this.inflight) { this.queue.unshift(this.inflight); this.inflight = undefined; }
+      if (this.stopped) return;
+      this.stats.reconnects++;
+      setTimeout(() => this.connect(), this.backoff);
+      this.backoff = Math.min(this.backoff * 2, this.o.reconnectMaxMs ?? 5000);
+    });
+  }
+
+  /** Request a tally dump on every level (on connect / reconnect). */
+  async resync() {
+    const m = this.o.matrix ?? 0;
+    for (let l = 0; l < this.o.levels; l++) await this.send(ext.dumpRequest(m, l, this.o));
+    this.emit("resynced");
+  }
+
+  connectXpt(level: number, dest: number, src: number) {
+    return this.send(ext.connect({ matrix: this.o.matrix ?? 0, level, dest, src }, this.o));
+  }
+  interrogate(level: number, dest: number) {
+    return this.send(ext.interrogate(this.o.matrix ?? 0, level, dest, this.o));
+  }
+
+  send(data: number[]): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.queue.push({ frame: encodeFrame(data), tries: 0, resolve, reject });
+      this.pump();
+    });
+  }
+
+  private pump() {
+    if (this.inflight || !this.up || !this.queue.length) return;
+    const item = (this.inflight = this.queue.shift()!);
+    item.tries++; this.stats.tx++;
+    this.sock!.write(item.frame);
+    this.ackTimer = setTimeout(() => { this.stats.timeouts++; this.retry(); }, this.o.ackTimeoutMs ?? 1000);
+  }
+
+  private retry() {
+    const item = this.inflight; if (!item) return;
+    this.inflight = undefined; clearTimeout(this.ackTimer);
+    if (item.tries > (this.o.retries ?? 3)) item.reject(new Error("no ACK"));
+    else this.queue.unshift(item);
+    this.pump();
+  }
+
+  private flushQueue(e: Error) { for (const q of this.queue) q.reject(e); this.queue = []; this.inflight?.reject(e); this.inflight = undefined; }
+
+  private onData(chunk: Buffer) {
+    for (const it of this.parser.push(chunk)) {
+      if (it.type === "ack") { clearTimeout(this.ackTimer); const i = this.inflight; this.inflight = undefined; i?.resolve(); this.pump(); }
+      else if (it.type === "nak") { this.stats.naks++; this.retry(); }
+      else if (it.type === "error") this.sock?.write(NAK_FRAME);
+      else {
+        this.stats.rx++;
+        this.sock?.write(ACK_FRAME);
+        const m = decode(it.data, this.o);
+        if (m.kind === "connected" || m.kind === "tally") this.emit("connected", m.xpt as Xpt);
+        else if (m.kind === "dumpWord") this.emit("dump", m.level, m.firstDest, m.srcs);
+      }
+    }
+  }
+}
