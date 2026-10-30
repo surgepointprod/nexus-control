@@ -5,24 +5,24 @@ import { Col, Entry, NameState, suggest, parseClipboard, pasteEntries, fillDown,
 
 export const theme = themeQuartz.withPart(colorSchemeDark).withParams({ fontSize: 12, rowHeight: 28, headerHeight: 30, spacing: 4 });
 
-export interface CellView { text: string; value?: string; sub?: string; title?: string; diverged?: boolean; pending?: boolean; lock?: "lock" | "protect"; muted?: boolean }
-export interface GridCol { id: Col; header: string; pinned?: boolean; width?: number; editable?: boolean }
+export interface CellView { text: string; value?: string; sub?: string; title?: string; diverged?: boolean; pending?: boolean; lock?: "lock" | "protect"; muted?: boolean; unmapped?: boolean; nolvl?: boolean; port?: string }
+export interface GridCol { id: Col; header: string; pinned?: boolean; width?: number; editable?: boolean; suggest?: boolean; placeholder?: string }
 export const ck = (row: number, col: Col) => `${row}|${col}`;
 
 /** Type-ahead cell editor: suggestions for physical + virtual sources; Enter accepts the highlighted match. */
-const SourceEditor = forwardRef((p: CustomCellEditorProps & { names: NameState; exclude?: string }, _ref) => {
+const SourceEditor = forwardRef((p: CustomCellEditorProps & { names: NameState; exclude?: string; noSuggest?: boolean; placeholder?: string }, _ref) => {
   const start = p.eventKey && p.eventKey.length === 1 ? p.eventKey : p.eventKey === "Backspace" || p.eventKey === "Delete" ? "" : String(p.initialValue ?? "");
   const [text, setText] = useState(start);
-  const sugg = useMemo(() => suggest(text, p.names, 8).filter((s) => s.label !== p.exclude), [text, p.names]);
+  const sugg = useMemo(() => (p.noSuggest ? [] : suggest(text, p.names, 8).filter((s) => s.label !== p.exclude)), [text, p.names]);
   const [hi, setHi] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
   const autoHi = text.trim() && !/^\d+$/.test(text.trim()) && sugg.length ? 0 : -1;
   const cur = hi >= 0 ? hi : autoHi;
-  useEffect(() => { input.current?.focus(); if (start === p.initialValue) input.current?.select(); }, []);
+  useEffect(() => { input.current?.focus(); if (!(p.eventKey && p.eventKey.length === 1)) input.current?.select(); }, []);
   useEffect(() => { p.onValueChange(cur >= 0 && sugg[cur] ? sugg[cur].label : text); }, [text, cur, sugg]);
   const pick = (s: Suggestion) => { p.onValueChange(s.label); setTimeout(() => p.stopEditing(), 0); };
   return <div className="se">
-    <input ref={input} value={text} spellCheck={false} placeholder="type source…" onChange={(e) => { setText(e.target.value); setHi(-1); }}
+    <input ref={input} value={text} spellCheck={false} placeholder={p.placeholder ?? "type source…"} onChange={(e) => { setText(e.target.value); setHi(-1); }}
       onKeyDown={(e) => {
         if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); setHi(Math.min(cur + 1, sugg.length - 1)); }
         if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); setHi(Math.max(cur - 1, -1)); }
@@ -35,7 +35,7 @@ const SourceEditor = forwardRef((p: CustomCellEditorProps & { names: NameState; 
 interface Props {
   rows: { key: number; label: string }[]; rowHeader: string; cols: GridCol[]; extraCols?: ColDef[];
   cell: (row: number, col: Col) => CellView; names: NameState; excludeSelf?: (row: number) => string;
-  onEntries: (e: Entry[]) => void; errors: Map<string, string>; presets: Map<string, string>; testId?: string;
+  onEntries: (e: Entry[]) => void; hideRowHeader?: boolean; errors: Map<string, string>; presets: Map<string, string>; testId?: string;
 }
 
 /** Spreadsheet-style grid: type to edit, Enter commits and moves down, shift-select ranges, Ctrl+V paste, Ctrl+D fill-down, Ctrl+C copy. */
@@ -85,24 +85,24 @@ export function SpreadGrid(props: Props) {
   useEffect(() => { apiRef.current?.refreshCells({ force: true }); }, [cell, errors, presets]);
 
   const colDefs = useMemo<ColDef[]>(() => [
-    { headerName: props.rowHeader, field: "label", pinned: "left", width: 120, cellClass: "rowhdr" },
+    ...(props.hideRowHeader ? [] : [{ headerName: props.rowHeader, field: "label", pinned: "left", width: 120, cellClass: "rowhdr" } as ColDef]),
     ...(props.extraCols ?? []),
     ...cols.map((c): ColDef => ({
       headerName: c.header, colId: String(c.id), pinned: c.pinned ? "left" : undefined, width: c.width ?? 112, sortable: false,
       editable: c.editable !== false, cellEditor: SourceEditor, cellEditorPopup: true, cellEditorPopupPosition: "over",
-      cellEditorParams: (p: any) => ({ names: props.names, exclude: props.excludeSelf?.(p.data.key) }),
+      cellEditorParams: (p: any) => ({ names: props.names, exclude: props.excludeSelf?.(p.data.key), noSuggest: c.suggest === false, placeholder: c.placeholder }),
       valueGetter: (p) => val(p.data.key, c.id),
       valueSetter: (p) => { if (String(p.newValue ?? "") !== String(p.oldValue ?? "") || p.newValue) onEntries([{ dest: p.data.key, col: c.id, text: String(p.newValue ?? "") }]); return false; },
       cellClass: (p) => {
         const v = cell(p.data.key, c.id), k = ck(p.data.key, c.id);
-        return ["xc", v.sub ? "sub" : "", v.diverged ? "div" : "", v.pending ? "pend" : "", v.lock ? "lock" : "", v.muted ? "muted" : "",
+        return ["xc", v.sub ? "sub" : "", v.diverged ? "div" : "", v.pending ? "pend" : "", v.lock ? "lock" : "", v.muted ? "muted" : "", v.unmapped ? "unmapped" : "", v.nolvl ? "nolvl" : "", c.id === "name" ? "namecol" : "",
           presets.has(k) ? "preset" : "", errors.has(k) ? "err" : "", inSel(p.rowIndex!, c.id) ? "sel" : "", c.id === "all" ? "allcol" : ""].filter(Boolean);
       },
       tooltipValueGetter: (p) => { const k = ck(p.data.key, c.id); return errors.get(k) ?? (presets.has(k) ? `preset: ${presets.get(k)}` : cell(p.data.key, c.id).title); },
       cellRenderer: (p: any) => {
         const k = ck(p.data.key, c.id), v = cell(p.data.key, c.id), pre = presets.get(k);
         return <span className="cv" data-cell={k}>
-          {pre !== undefined ? <><b className="pre">{pre}</b><s className="phys">{v.text}</s></> : v.sub ? <><b className="vs">{v.sub}</b><span className="phys">{v.text}</span></> : <span>{v.text}</span>}
+          {pre !== undefined ? <><b className="pre">{pre}</b><s className="phys">{v.text}</s></> : v.sub ? <><b className="vs">{v.sub}</b><span className="phys">{v.text}</span></> : <><span>{v.text}</span>{v.port && <span className="phys">{v.port}</span>}</>}
           <span className="badges">{v.pending && <i title="pending">⏳</i>}{v.diverged && <i className="b-div" title="diverged">!</i>}{v.lock && <i className="b-lock" title={v.lock}>{v.lock === "lock" ? "🔒" : "P"}</i>}</span>
         </span>;
       },

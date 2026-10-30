@@ -16,7 +16,7 @@ Open http://127.0.0.1:8787 and sign in as **admin / surge**. Set `SURGE_PASSWORD
 | Env | Default | |
 |---|---|---|
 | `ROUTER_HOST` / `ROUTER_PORT` | 127.0.0.1 / 8910 | Ultrix (or simulator) SW-P-08 TCP endpoint |
-| `SIM_SOURCES` / `SIM_DESTS` | 64 / 64 | matrix size (simulator and server) |
+| `SIM_SOURCES` / `SIM_DESTS` | 64 / 64 | simulator size; for the server, only the *initial* router size of a fresh database. Set the real size on **Configuration → Router size** |
 | `LEVELS` | 17 | V + A1–A16 (Ultrix 1+16) |
 | `PORT` | 8787 | HTTP/WS port |
 | `DB_FILE` | data/surge.db | SQLite file |
@@ -33,24 +33,50 @@ To point at a real Ultrix, run only `npm run build:web && npm run server` with `
 npm test            # vitest: codec, engine, driver↔simulator over TCP
 npm run typecheck
 npm run e2e         # full stack: REST/WS → engine → driver → TCP → simulator (300×300×17)
-npm run e2e:ui      # headless Chromium drives the grid: type-ahead, All-levels VS, invalid name, fill-down, paste, preset+TAKE, locks, VS editor
+npm run e2e:ui      # headless Chromium: routing grid (skipped levels, unmapped tally, fill-down, paste, preset, locks), config grids (Excel paste, CSV import/export), router size
 npm run screenshot  # headless Chromium → docs/screenshot-*.png
 ```
 
-## Using the grid (Magnum-style)
+## Virtual model (v0.3)
+
+Everything the operator sees is **virtual**. You build the virtual sources and destinations on the **Configuration** pages. Each one has a name and maps each level (V, A1–A16) to a physical Ultrix source or destination number. Nothing is taken from discovery except the current crosspoints (tally).
+
+### Routing grid
 
 ![grid](docs/screenshot-grid.png)
 
-- **Rows are destinations, columns are levels**: `All levels / VS`, `V`, `A1` … `A16`. Each cell shows the source currently routed. A subscribed cell shows the virtual source in **blue** with the physical source in grey.
-- **To route, type a name into the cell.** Type-ahead lists matching virtual and physical sources. Matching ignores case and spaces, a plain number is the 1-based source port, and `@NAME` forces a virtual source. Enter takes it and moves down. Esc cancels.
-- **All levels / VS column:** typing a virtual source there routes it on every level it has mapped and subscribes those levels.
-- **Invalid names:** an unknown source, an unmapped level (e.g. a VS with no A2), or an out-of-range number shows a red message and flags the cell. When a pasted or filled batch contains any invalid entry, **nothing** in that batch is routed.
-- **Preset mode** (checkbox): entries become dashed-yellow presets. Then press **TAKE** or Ctrl+Enter to fire them all. Esc or "Clear presets" discards them.
-- **Selections:** Shift+click or Shift+arrows select a range. Ctrl+D fills down from the top row of the range, Ctrl+C copies it as TSV, and Ctrl+V pastes a TSV block (e.g. from Excel), starting at the focused cell.
-- **Indicators:** orange edge with `!` = diverged from the subscription. ⏳ = pending. 🔒 / P = locked or protected; a route attempted on a locked destination is reported as *held*.
-- The **Virtual sources** tab uses the same grid: rows are VSs and columns are levels. Type a physical source or another VS per level, and clear a cell to unmap that level. A change re-routes subscribed destinations.
+- **Rows are virtual destinations, columns are levels**: `All levels`, `V`, `A1` … `A16`. Each cell shows the virtual source currently on that level, with the physical port in grey. Hatched cells are levels that the virtual destination has no physical destination for.
+- **To route, type a virtual source name.** Type-ahead lists only virtual sources. Matching ignores case and spaces. Physical numbers are not accepted here; map them on the Configuration page.
+- A take maps every level through **both** mappings: VS level → physical source, VD level → physical destination. Any level missing on either side is skipped and reported (e.g. `skipped: DST 005 has no A2 destination`). When *nothing* can be routed, the take is rejected with the reason.
+- **Tally maps back to names.** The physical source on a level is shown as the virtual source that maps it directly, or failing that, one that follows such a source. If no virtual source covers it, the cell shows `#n` in orange marked **unmapped**.
+- **VS→VS follow still works.** A level of a virtual source can point at another virtual source (e.g. `PGM.V → CAM1`). Repointing CAM1 re-routes every subscribed destination.
+- Preset mode with TAKE / Ctrl+Enter, Shift-select, Ctrl+D fill down, Ctrl+C / Ctrl+V (TSV from Excel), the diverged / pending / lock indicators, and "nothing routes if any entry is invalid" all work as before.
+
+### Configuration: virtual sources / virtual destinations
 
 ![virtual sources](docs/screenshot-vsources.png)
+![virtual destinations](docs/screenshot-vdests.png)
+
+- Spreadsheet grid with columns `name, V, A1…A16`. Type in any cell, paste a block from Excel (including the name column), or use Ctrl+D. **Blank rows at the bottom create new entries**, and editing the name cell renames. ✕ deletes.
+- Source level cells take a 1-based physical source number **or another virtual source's name** (follow). Destination level cells take a 1-based physical destination number. Clear a cell to unmap that level. Invalid values are flagged and nothing in that batch is saved.
+- **Export CSV / Import CSV** on the toolbar. Import merges by name unless "replace all" is ticked. Format:
+  ```csv
+  name,V,A1,A2,...,A16
+  CAM1,21,21,22
+  PGM,CAM1,CAM1,CAM1
+  ```
+  Numbers are 1-based. VS references are by name and may refer to rows further down the file. Comma, semicolon and tab separators are all accepted (Excel in many locales saves `;`).
+- **Generate 1:1** creates `SRC 001…` / `DST 001…` entries, each mapping port *n* on every level, for any names that don't exist yet. It is a quick starting point.
+
+### Configuration: router size
+
+![router size](docs/screenshot-size.png)
+
+The matrix size (sources × destinations, plus the SW-P-08 matrix number) is **configured here, not discovered**: SW-P-08 has no "how big are you" query. Saving re-reads the tally. The page also shows driver stats: the levels that answered the dump, the dump mode used, unknown commands, and a count of **tally entries outside the configured size**. A non-zero count means the size is set too small.
+
+### Migration
+
+An existing v1 database is migrated on start. Every physical destination that appears in subscriptions, locks or presets gets a `DST nnn` virtual destination mapping it on all levels. Physical sources that were taken directly get `SRC nnn` virtual sources. Subscriptions and locks carry across, and existing virtual sources keep their ids.
 
 ## Hardware test checklist (real Ultrix)
 
@@ -58,12 +84,13 @@ The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, s
 
 1. **Enable SW-P-08 on the Ultrix.** In DashBoard, open the Ultrix → *Configuration → Third-party / Protocols*. Add a **SW-P-08** (Probel/General Switcher) session on **TCP port 8910**, matrix 1 (index 0), and ensure the levels map to V + A1–A16. Note whether the session is in "matrix mode" (it affects byte order; see step 5).
 2. Make sure the Surge Router host can reach it: `nc -vz <ultrix-ip> 8910`.
-3. Set the size to match the router and start the server only (not the simulator):
+3. Start the server only (not the simulator):
    ```bash
    npm run build:web
-   ROUTER_HOST=<ultrix-ip> ROUTER_PORT=8910 SIM_SOURCES=<n> SIM_DESTS=<n> SWP08_DEBUG=1 npm run server
+   ROUTER_HOST=<ultrix-ip> ROUTER_PORT=8910 SWP08_DEBUG=1 npm run server
    ```
-4. **Tally dump:** the header badge should go green ("Ultrix connected"). The log should show TX `… 15 …` / `… 97 …` (cmd 21 / 149 tally dump request) followed by RX frames, and the grid should populate with the routes currently on the Ultrix. Spot-check 3–4 cells against DashBoard.
+   On **Configuration → Router size**, enter the Ultrix's real source and destination counts and save. Then build the virtual sources and destinations: type them in, paste from Excel, import a CSV, or start with *Generate 1:1* and rename.
+4. **Tally dump:** the header badge should go green ("Ultrix connected"). On the Router size page, check the driver stats. *Levels dumped* should list all 17 levels, and *outside configured size* should be 0. The log shows TX cmd 149 (extended dump). If a level gets no reply, the driver falls back to standard cmd 21 for that level, and if a level is still silent it interrogates each destination on it. Spot-check 3–4 cells against DashBoard. A cell showing `#n unmapped` means the physical source has no virtual source yet.
 5. **Verify the extended layout.** On the test destination, type a known source into **V**. In the log (or `curl -H "authorization: Bearer <token>" :8787/api/debug/frames`) the TX frame should be `10 02 82 00 00 DH DL SH SL <btc> <chk> 10 03`: `82` = cmd 130 extended connect, matrix 0, level 0, 0-based dest/src, big-endian. Check that the Ultrix answers with RX `84 …` (connected) carrying the same values and that the route appears in DashBoard on the right level.
    - If the route lands on the wrong level or matrix, restart with `MATRIX_MODE_SWAP=1` and repeat.
    - If the dest and source are off by one or byte-swapped, save the hex lines and report them; the fix belongs in `src/swp08/messages.ts`.
@@ -94,17 +121,20 @@ The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, s
 
 ## API (Bearer token from `POST /api/login`)
 
-`GET /api/state` · `GET /api/log` · `POST /api/take {dest, source:{t:'p',port}|{t:'v',id}, levels?}` ·
+`GET /api/state` · `GET /api/log` · `POST /api/take {vdest, vsource, levels?}` → `{routed, skipped[], held[]}` ·
 `POST /api/vsources {name, levels?}` · `PATCH|DELETE /api/vsources/:id` · `PUT /api/vsources/:id/levels/:level {target|null}` ·
-`DELETE /api/subscriptions/:dest/:level` · `POST /api/divergence/:dest/:level {action:'reassert'|'release'}` ·
-`PUT /api/locks/:dest {mode:'lock'|'protect'|null}` · `PUT /api/policy {policy}` · `WS /ws?token=` (snapshot plus events).
+`POST /api/vdests {name, levels?:{level:dest}}` · `PATCH|DELETE /api/vdests/:id` · `PUT /api/vdests/:id/levels/:level {dest|null}` ·
+`GET|PUT /api/config/size {sources, dests, matrix}` · `POST /api/resync` · `GET /api/config/{sources|dests}/csv` ·
+`POST /api/config/{sources|dests}/import {csv, replace}` · `POST /api/config/{kind}/bulk {rows:[{name, levels}]}` · `POST /api/config/{kind}/generate {count?, prefix?}` ·
+`DELETE /api/subscriptions/:dest/:level` · `POST /api/divergence/:dest/:level {action}` ·
+`PUT /api/locks/:vdest {mode:'lock'|'protect'|null}` · `PUT /api/policy {policy}` · `WS /ws?token=` (snapshot plus events).
 All ports and levels are 0-based in the API; the UI shows them 1-based.
 
 ## Not done / stubbed
 
 - **The extended-command byte layout is UNVERIFIED.** The code assumes `[cmd, matrix, level, destHi, destLo, srcHi, srcLo]` and a 151 dump of `[cmd, m, l, count, firstHi, firstLo, words…]`. Check both against the Probel SW-P-08 spec or a real Ultrix before going on-air. Framing, checksum and standard addressing match the cited sources.
-- Names: UMD/source names (100/102/106/107, extended 228/229/234, 117) are not wired up. The names are generated (`SRC 001`, `DST 001`).
-- Not built yet (later milestones): TSL tally, virtual destinations, salvos, the Companion module, name sets and the route-log UI. Route-log rows are already written.
+- Names come only from the Configuration pages. Reading Ultrix names (SW-P-08 100/102/106/107, extended 228/229/234) is not wired up.
+- Not built yet (later milestones): TSL tally, salvos, the Companion module, name sets and the route-log UI. Route-log rows are already written.
 - WebSocket pushes a full snapshot (throttled to 50 ms) after changes. That is fine for MVP sizes, but large matrices need deltas.
 - Only one router connection; no redundant router or controller.
 - The driver emits `resynced` when the dump requests are ACKed. The last level's dump frames can arrive slightly after that.

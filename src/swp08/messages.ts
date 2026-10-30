@@ -29,6 +29,12 @@ export const ext = {
 };
 
 export const std = {
+  dumpRequest: (matrix: number, level: number) => [CMD.TALLY_DUMP_REQUEST, (matrix << 4) | level],
+  /** cmd 22: count, first dest (byte), sources as bytes (ports < 256) */
+  dumpByte: (matrix: number, level: number, firstDest: number, srcs: number[]) => [CMD.TALLY_DUMP_BYTE, (matrix << 4) | level, srcs.length, firstDest & 0xff, ...srcs.map((x) => x & 0xff)],
+  /** cmd 23: count, first dest DIV/MOD 256, sources as DIV/MOD 256 pairs */
+  dumpWord: (matrix: number, level: number, firstDest: number, srcs: number[]) => [CMD.TALLY_DUMP_WORD, (matrix << 4) | level, srcs.length, hi(firstDest), lo(firstDest), ...srcs.flatMap((x) => [hi(x), lo(x)])],
+  connected: (x: Xpt) => [CMD.CONNECTED, (x.matrix << 4) | x.level, (((x.dest >> 7) & 7) << 4) | ((x.src >> 7) & 7), x.dest & 0x7f, x.src & 0x7f],
   connect: (x: Xpt) => {
     if (x.level > 15 || x.matrix > 15 || x.dest > 1023 || x.src > 1023) throw new Error("standard connect limited to 16 levels / 1024 ports");
     return [CMD.CONNECT, (x.matrix << 4) | x.level, (((x.dest >> 7) & 7) << 4) | ((x.src >> 7) & 7), x.dest & 0x7f, x.src & 0x7f];
@@ -53,9 +59,19 @@ export function decode(d: number[], o?: Opts): Decoded {
     case CMD.EXT_INTERROGATE: return { kind: "interrogate", extended: true, ...unml(d[1], d[2], o), dest: w(3) };
     case CMD.EXT_TALLY_DUMP_REQUEST: return { kind: "dumpRequest", ...unml(d[1], d[2], o) };
     case CMD.EXT_TALLY_DUMP_WORD: {
-      const n = d[3]; const srcs: number[] = [];
+      const n = Math.min(d[3] ?? 0, Math.floor((d.length - 6) / 2)); const srcs: number[] = [];
       for (let i = 0; i < n; i++) srcs.push(w(6 + i * 2));
       return { kind: "dumpWord", ...unml(d[1], d[2], o), firstDest: w(4), srcs };
+    }
+    case CMD.TALLY_DUMP_REQUEST: return { kind: "dumpRequest", matrix: d[1] >> 4, level: d[1] & 15 };
+    case CMD.TALLY_DUMP_BYTE: {
+      const n = Math.min(d[2] ?? 0, d.length - 4);
+      return { kind: "dumpWord", matrix: d[1] >> 4, level: d[1] & 15, firstDest: d[3], srcs: d.slice(4, 4 + n) };
+    }
+    case CMD.TALLY_DUMP_WORD: {
+      const n = Math.min(d[2] ?? 0, Math.floor((d.length - 5) / 2)); const srcs: number[] = [];
+      for (let i = 0; i < n; i++) srcs.push(w(5 + i * 2));
+      return { kind: "dumpWord", matrix: d[1] >> 4, level: d[1] & 15, firstDest: w(3), srcs };
     }
     case CMD.CONNECT: case CMD.CONNECTED: case CMD.TALLY: {
       const kind = c === CMD.CONNECT ? "connect" : c === CMD.CONNECTED ? "connected" : "tally";

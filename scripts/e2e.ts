@@ -1,44 +1,55 @@
 // End-to-end: REST/WS API -> engine -> SW-P-08 driver -> TCP -> Ultrix simulator, and back.
+// Everything routed is virtual: virtual sources × virtual destinations, each level mapped to a physical Ultrix port.
 import WebSocket from "ws";
 import { startStack, waitFor } from "./harness.js";
 
-const s = await startStack({ sources: 300, dests: 300 });
 let pass = 0; const ok = (m: string) => { pass++; console.log("  ✔", m); };
 const assert = (c: any, m: string) => { if (!c) throw new Error("FAILED: " + m); ok(m); };
+const L = (o: Record<number, number>) => Object.fromEntries(Object.entries(o).map(([l, p]) => [l, { t: "p", port: p }]));
+
+const s = await startStack({ sources: 300, dests: 300 });
 try {
   const st0 = await fetch(s.base() + "/api/state"); assert(st0.status === 401, "API rejects requests without a token");
   await s.login(); ok("login with single local account");
   await waitFor(async () => (await s.call("GET", "/api/state")).routerUp, 4000, "router up");
   await waitFor(async () => (await s.call("GET", "/api/state")).tally[16][299] === 299, 4000, "tally dump");
   ok("driver connected to simulator and loaded tally dump (17 levels × 300 dests)");
+  let st = await s.call("GET", "/api/state");
+  assert(st.vsources.length === 0 && st.vdests.length === 0, "fresh database starts with no virtual sources/destinations");
 
   const events: any[] = [];
   const ws = new WebSocket(s.base().replace("http", "ws") + "/ws?token=" + s.token);
   ws.on("message", (m) => events.push(JSON.parse(String(m))));
   await waitFor(() => events.some((e) => e.type === "snapshot"), 2000, "ws snapshot"); ok("WebSocket snapshot received");
 
-  const r1 = await s.call("POST", "/api/take", { dest: 280, source: { t: "p", port: 270 }, levels: [0, 1, 2] });
-  await waitFor(() => s.sim.xpt[0][280] === 270 && s.sim.xpt[2][280] === 270, 3000, "take on sim");
+  // physical: CAM1 = sources 271 (V) / 272 (A1) / 273 (A2); MON A = dest 281 on V, A1, A16 (no A2)
+  const cam = await s.call("POST", "/api/vsources", { name: "CAM1", levels: L({ 0: 270, 1: 271, 2: 272 }) });
+  const mon = await s.call("POST", "/api/vdests", { name: "MON A", levels: { 0: 280, 1: 280, 16: 280 } });
+  const r1 = await s.call("POST", "/api/take", { vdest: mon.id, vsource: cam.id });
+  await waitFor(() => s.sim.xpt[0][280] === 270 && s.sim.xpt[1][280] === 271, 3000, "take on sim");
   await waitFor(async () => (await s.call("GET", "/api/state")).pending.length === 0, 3000, "confirm");
-  assert(r1.routed.length === 3, "physical take routed V+A1+A2 with 16-bit addresses (dest 281 ← src 271), confirmed");
+  assert(r1.routed.length === 2 && s.sim.xpt[2][280] === 280 && s.sim.xpt[16][280] === 280, "VS→VD take maps each level through both mappings (dest 281 ← 271/272, 16-bit), confirmed");
+  assert(r1.skipped.map((x: any) => x.reason).join("|") === "MON A has no A2 destination|CAM1 has no A16 source", "levels missing on either side skipped and reported: " + r1.skipped.map((x: any) => x.reason).join(", "));
 
-  const cam = await s.call("POST", "/api/vsources", { name: "CAM1", levels: { 0: { t: "p", port: 10 }, 1: { t: "p", port: 11 }, 2: { t: "p", port: 12 } } });
   const show = await s.call("POST", "/api/vsources", { name: "SHOW", levels: { 0: { t: "v", id: cam.id }, 1: { t: "v", id: cam.id } } });
-  for (const d of [1, 2, 3]) await s.call("POST", "/api/take", { dest: d, source: { t: "v", id: show.id } });
-  await waitFor(() => [1, 2, 3].every((d) => s.sim.xpt[0][d] === 10 && s.sim.xpt[1][d] === 11), 3000, "vs take");
-  ok("virtual source (nested SHOW→CAM1) take routes and subscribes 3 destinations");
+  const vds = [];
+  for (const d of [1, 2, 3]) vds.push(await s.call("POST", "/api/vdests", { name: `DST ${d + 1}`, levels: { 0: d, 1: d } }));
+  for (const vd of vds) await s.call("POST", "/api/take", { vdest: vd.id, vsource: show.id });
+  await waitFor(() => [1, 2, 3].every((d) => s.sim.xpt[0][d] === 270 && s.sim.xpt[1][d] === 271), 3000, "vs take");
+  ok("virtual source following another (SHOW→CAM1) routes and subscribes 3 virtual destinations");
 
-  await s.call("PUT", "/api/locks/3", { mode: "lock" });
+  await s.call("PUT", `/api/locks/${vds[2].id}`, { mode: "lock" });
   const rp = await s.call("PUT", `/api/vsources/${cam.id}/levels/0`, { target: { t: "p", port: 20 } });
   await waitFor(() => s.sim.xpt[0][1] === 20 && s.sim.xpt[0][2] === 20, 3000, "repoint");
-  assert(rp.rerouted.length === 2 && rp.held.length === 1 && s.sim.xpt[0][3] === 10 && s.sim.xpt[1][1] === 11, "repoint CAM1.V reroutes subscribers (diff only), locked dest reported held");
+  assert(rp.held.length === 1 && s.sim.xpt[0][3] === 270 && s.sim.xpt[1][1] === 271 && s.sim.xpt[0][280] === 20, "repoint CAM1.V reroutes subscribers (diff only), locked virtual dest reported held");
 
   let err: any; try { await s.call("PUT", `/api/vsources/${cam.id}/levels/0`, { target: { t: "v", id: show.id } }); } catch (e) { err = e; }
   assert(err && /cycle/.test(err.message), "cycle CAM1→SHOW→CAM1 rejected: " + err?.message);
 
-  await s.call("POST", "/api/take", { dest: 2, source: { t: "p", port: 5 }, levels: [0] });
-  let st = await s.call("GET", "/api/state");
-  assert(st.subs["2:0"] === undefined && st.subs["2:1"] === show.id, "physical take breaks subscription on taken level only");
+  const vt = await s.call("POST", "/api/vsources", { name: "VT", levels: L({ 0: 5 }) });
+  await s.call("POST", "/api/take", { vdest: vds[1].id, vsource: vt.id, levels: [0] });
+  st = await s.call("GET", "/api/state");
+  assert(st.subs["2:0"] === vt.id && st.subs["2:1"] === show.id, "single-level take re-subscribes that level only");
 
   s.sim.externalRoute(0, 1, 99);
   await waitFor(async () => (await s.call("GET", "/api/state")).diverged.includes("1:0"), 3000, "divergence");
@@ -50,10 +61,41 @@ try {
   await waitFor(async () => (await s.call("GET", "/api/state")).diverged.includes("3:1"), 5000, "resync");
   ok("reconnect + tally-dump resync detected change made while disconnected");
 
+  // CSV round trip
+  const csv: string = await s.call("GET", "/api/config/sources/csv");
+  assert(csv.split("\n")[0].startsWith("name,V,A1,A2") && /SHOW,CAM1,CAM1/.test(csv) && /CAM1,21,272,273/.test(csv), "CSV export: 1-based numbers, VS→VS references by name");
+  let bad: any; try { await s.call("POST", "/api/config/dests/import", { csv: "name,V\nX,9999\n" }); } catch (e) { bad = e; }
+  assert(bad?.status === 400 && /out of range/.test(bad.message), "CSV import validates before changing anything");
+  const imp = await s.call("POST", "/api/config/dests/import", { csv: "name\tV\tA1\nMON A\t282\t282\nNEW 1\t10\t\n" });
+  st = await s.call("GET", "/api/state");
+  assert(imp.created === 1 && imp.updated === 1 && st.vdests.find((v: any) => v.name === "MON A").levels[0] === 281, "tab-separated (Excel) import upserts by name");
+
   await s.restart(); await s.login();
   st = await s.call("GET", "/api/state");
-  assert(st.vsources.length === 2 && st.subs["1:0"] === show.id && st.locks["3"]?.mode === "lock", "state persisted in SQLite across server restart");
+  assert(st.vsources.length === 3 && st.vdests.length === 5 && st.subs["1:0"] === show.id && st.locks[String(vds[2].id)]?.mode === "lock", "virtual config, subscriptions and locks persisted across server restart");
   ws.close();
-  console.log(`\nE2E PASSED (${pass} checks)`);
 } catch (e) { console.error(e); console.log(`\nE2E FAILED after ${pass} checks`); process.exitCode = 1; }
 finally { await s.stop(); }
+
+// Discovery robustness: router bigger than the configured size, and a router that only speaks the standard dump.
+if (!process.exitCode) {
+  const t = await startStack({ sources: 300, dests: 300, appSize: { sources: 64, dests: 64 }, dumpMode: "std" });
+  try {
+    await t.login();
+    await waitFor(async () => (await t.call("GET", "/api/state")).driver.levelsDumped.length === 16, 5000, "std dump");
+    let st = await t.call("GET", "/api/state");
+    assert(st.size.dests === 64 && st.outOfRange.maxDest === 299 && st.driver.levelsDumped.length === 16, "std-only router: 21→23 fallback dump read, crosspoints beyond configured size counted (max dest 300)");
+    await t.call("PUT", "/api/config/size", { sources: 300, dests: 300 });
+    await waitFor(async () => (await t.call("GET", "/api/state")).tally[15][299] === 299, 5000, "resized tally");
+    ok("raising Router size re-reads the tally: all 300 destinations present");
+    t.sim.xpt[16][250] = 42;
+    await t.call("POST", "/api/vdests", { name: "A16 ONLY", levels: { 16: 250 } });
+    await waitFor(async () => (await t.call("GET", "/api/state")).tally[16][250] === 42, 3000, "interrogate");
+    ok("level the dump did not cover (A16) filled by interrogating the mapped destination");
+    const g = await t.call("POST", "/api/config/sources/generate", {});
+    st = await t.call("GET", "/api/state");
+    assert(g.created === 300 && st.vsources[299].name === "SRC 300" && st.vsources[0].levels[16].port === 0, "Generate 1:1 creates SRC 001…SRC 300 on all levels");
+  } catch (e) { console.error(e); console.log(`\nE2E FAILED after ${pass} checks`); process.exitCode = 1; }
+  finally { await t.stop(); }
+}
+if (!process.exitCode) console.log(`\nE2E PASSED (${pass} checks)`);

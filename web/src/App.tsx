@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { api, token, setToken } from "./api";
 import { SpreadGrid, CellView, GridCol, ck } from "./SpreadGrid";
-import { Col, Entry, planTakes, resolveName, Target } from "./routing";
+import { Col, Entry, planTakes, resolveName, reverseName, parseConfigCell } from "./routing";
 type State = any;
 
 export function App() {
@@ -47,9 +47,11 @@ function useFlash() {
   return [errors, flash] as const;
 }
 
+type Tab = "grid" | "sources" | "dests" | "size";
+
 function Main() {
   const { state, alerts, setAlerts } = useLiveState();
-  const [tab, setTab] = useState<"grid" | "vs">("grid");
+  const [tab, setTab] = useState<Tab>("grid");
   const [destQ, setDestQ] = useState("");
   const [presetMode, setPresetMode] = useState(false);
   const [presets, setPresets] = useState(new Map<string, Entry>());
@@ -63,16 +65,16 @@ function Main() {
       setMsg({ text: `Nothing routed — ${plan.errors[0].error}${plan.errors.length > 1 ? ` (+${plan.errors.length - 1} more)` : ""}`, error: true });
       return false;
     }
-    let routed = 0; const held: string[] = [], unresolved: string[] = [];
+    let routed = 0; const held: string[] = [], skipped: string[] = [];
     for (const t of plan.takes) {
       try {
         const r = await api("POST", "/api/take", { ...t, panel: "web" });
         routed += r.routed.length;
-        r.held.forEach((h: any) => held.push(`${state.names.dests[t.dest]} ${state.levels[h.level]} (${h.reason})`));
-        r.unresolved.forEach((l: number) => unresolved.push(`${state.names.dests[t.dest]} ${state.levels[l]}`));
+        r.held.forEach((h: any) => held.push(`${vdName(state, t.vdest)} ${state.levels[h.level]} (${h.reason})`));
+        r.skipped.forEach((s: any) => skipped.push(s.reason));
       } catch (e: any) { setMsg({ text: e.message, error: true }); return false; }
     }
-    setMsg({ text: `TAKE: ${routed} crosspoint(s)` + (held.length ? ` · held: ${held.join(", ")}` : "") + (unresolved.length ? ` · unmapped: ${unresolved.join(", ")}` : ""), error: held.length > 0 });
+    setMsg({ text: `TAKE: ${routed} crosspoint(s)` + (held.length ? ` · held: ${held.join(", ")}` : "") + (skipped.length ? ` · skipped: ${skipped.join(", ")}` : ""), error: held.length > 0 });
     return true;
   }, [state]);
 
@@ -87,23 +89,22 @@ function Main() {
   const take = useCallback(async () => { if (presets.size && (await runTakes([...presets.values()]))) setPresets(new Map()); }, [presets, runTakes]);
 
   useEffect(() => {
-    const k = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); take(); }
-      if (e.key === "Escape" && presets.size && !document.querySelector(".se")) setPresets(new Map());
-    };
+    const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && presets.size) { e.preventDefault(); take(); } };
     window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k);
   }, [take, presets]);
 
   if (!state) return <div style={{ padding: 20 }}>Connecting…</div>;
   const presetView = new Map([...presets].map(([k, e]) => [k, e.text]));
+  const T = (id: Tab, label: string) => <button className={tab === id ? "on" : ""} data-testid={`tab-${id}`} onClick={() => { setTab(id); setMsg({ text: "" }); }}>{label}</button>;
 
   return <>
     <header>
       <h1>⚡ Surge Router</h1>
       <span className={`pill ${state.routerUp ? "up" : "down"}`}>Ultrix {state.routerUp ? "connected" : "offline"}</span>
-      <span>{state.size.dests} dst × {state.size.sources} src · {state.levels.length} levels</span>
-      <button className={tab === "grid" ? "on" : ""} onClick={() => setTab("grid")}>Routing</button>
-      <button className={tab === "vs" ? "on" : ""} onClick={() => setTab("vs")}>Virtual sources ({state.vsources.length})</button>
+      <span>{state.size.dests} dst × {state.size.sources} src · matrix {state.matrix + 1} · {state.levels.length} levels</span>
+      {T("grid", "Routing")}
+      <span className="hint" style={{ marginLeft: 8 }}>Configuration:</span>
+      {T("sources", `Virtual sources (${state.vsources.length})`)}{T("dests", `Virtual destinations (${state.vdests.length})`)}{T("size", "Router size")}
       <span style={{ flex: 1 }} />
       <label>External change policy <select value={state.policy} onChange={(e) => api("PUT", "/api/policy", { policy: e.target.value })}>
         <option value="flag">flag</option><option value="follow">follow</option><option value="reassert">reassert</option></select></label>
@@ -114,104 +115,185 @@ function Main() {
         <input placeholder="filter destinations" value={destQ} onChange={(e) => setDestQ(e.target.value)} />
         <label className="toggle"><input type="checkbox" checked={presetMode} onChange={(e) => { setPresetMode(e.target.checked); setPresets(new Map()); }} /> Preset mode</label>
         {presetMode && <><button className="primary" disabled={!presets.size} onClick={take}>TAKE {presets.size || ""} (Ctrl+⏎)</button><button disabled={!presets.size} onClick={() => setPresets(new Map())}>Clear presets</button></>}
-        <span className="hint">Type a source or virtual source name in a cell · Enter routes{presetMode ? " (as preset)" : ""} · Shift+click/arrows selects · Ctrl+V paste · Ctrl+D fill down · “All levels” column routes a virtual source on all its levels</span>
+        <span className="hint">Type a virtual source name in a cell · Enter routes{presetMode ? " (as preset)" : ""} · Shift+click/arrows selects · Ctrl+V paste · Ctrl+D fill down · “All levels” routes the source on every level both sides map</span>
       </>}
-      {tab === "vs" && <VsToolbar state={state} setMsg={setMsg} />}
+      {(tab === "sources" || tab === "dests") && <CfgToolbar kind={tab} state={state} setMsg={setMsg} />}
       <span className={`msg ${msg.error ? "error" : ""}`} data-testid="msg">{msg.text}</span>
     </div>
     <main>
       <div className="grid">{tab === "grid"
-        ? <RoutingGrid state={state} destQ={destQ} onEntries={onEntries} errors={errors} presets={presetView} />
-        : <VsGrid state={state} setMsg={setMsg} errors={errors} flash={flash} />}</div>
+        ? (state.vdests.length ? <RoutingGrid state={state} destQ={destQ} onEntries={onEntries} errors={errors} presets={presetView} />
+          : <div className="cfg-note" style={{ padding: 20 }}>No virtual destinations yet. Build them under <b>Configuration → Virtual destinations</b> (or import a CSV / generate 1:1).</div>)
+        : tab === "size" ? <SizePage state={state} setMsg={setMsg} />
+        : <CfgGrid key={tab} kind={tab} state={state} setMsg={setMsg} errors={errors} flash={flash} />}</div>
       <Side state={state} alerts={alerts} clear={() => setAlerts([])} />
     </main>
   </>;
 }
 
 const vsName = (s: State, id: number) => s.vsources.find((v: any) => v.id === id)?.name;
+const vdName = (s: State, id: number) => s.vdests.find((v: any) => v.id === id)?.name ?? `VD ${id}`;
 
 function RoutingGrid({ state, destQ, onEntries, errors, presets }: any) {
-  const rows = useMemo(() => state.names.dests.map((label: string, key: number) => ({ key, label })).filter((r: any) => r.label.toLowerCase().includes(destQ.toLowerCase())), [state.names, destQ]);
-  const cols = useMemo<GridCol[]>(() => [{ id: "all", header: "All levels / VS", pinned: true, width: 130 }, ...state.levels.map((n: string, i: number) => ({ id: i, header: n, width: i === 0 ? 118 : 104 }))], [state.levels]);
-  const cell = useCallback((d: number, col: Col): CellView => {
-    const lock = state.locks[d]?.mode;
+  const rows = useMemo(() => state.vdests.map((v: any) => ({ key: v.id, label: v.name })).filter((r: any) => r.label.toLowerCase().includes(destQ.toLowerCase())), [state.vdests, destQ]);
+  const cols = useMemo<GridCol[]>(() => [{ id: "all", header: "All levels", pinned: true, width: 130 }, ...state.levels.map((n: string, i: number) => ({ id: i, header: n, width: i === 0 ? 118 : 104 }))], [state.levels]);
+  const cell = useCallback((id: number, col: Col): CellView => {
+    const vd = state.vdests.find((v: any) => v.id === id); if (!vd) return { text: "" };
+    const lock = state.locks[id]?.mode;
+    const lv = Object.keys(vd.levels).map(Number);
     if (col === "all") {
-      const subs = state.levels.map((_: any, l: number) => state.subs[`${d}:${l}`]);
+      const subs = lv.map((l) => state.subs[`${vd.levels[l]}:${l}`]);
       const vs = subs.find((x: any) => x !== undefined);
-      const srcs = new Set(state.tally.map((t: number[]) => t[d]));
       if (vs !== undefined) {
-        const v = state.vsources.find((x: any) => x.id === vs);
-        const full = v && Object.keys(v.levels).every((l) => state.subs[`${d}:${l}`] === vs);
-        return { text: (vsName(state, vs) ?? "") + (full ? "" : " (partial)"), value: vsName(state, vs) ?? "", title: full ? `all mapped levels follow ${v?.name}` : "some levels follow a virtual source", lock, muted: !full };
+        const full = subs.every((x: any) => x === vs);
+        return { text: (vsName(state, vs) ?? "") + (full ? "" : " (partial)"), value: vsName(state, vs) ?? "", title: full ? `every mapped level follows ${vsName(state, vs)}` : "some levels follow a virtual source", lock, muted: !full };
       }
-      return { text: srcs.size === 1 ? state.names.sources[[...srcs][0] as number] ?? "" : "(mixed)", muted: srcs.size !== 1, lock };
+      const names = new Set(lv.map((l) => reverseName(state, l, state.tally[l][vd.levels[l]]).name));
+      return { text: names.size === 1 ? [...names][0] : lv.length ? "(mixed)" : "", muted: names.size !== 1, lock };
     }
-    const k = `${d}:${col}`, sub = state.subs[k], src = state.tally[col][d];
-    const name = state.names.sources[src] ?? (src < 0 ? "—" : `#${src + 1}`);
+    const d = vd.levels[col as number];
+    if (d === undefined) return { text: "", muted: true, title: `${vd.name} has no ${state.levels[col as number]} destination`, nolvl: true };
+    const k = `${d}:${col}`, sub = state.subs[k], src = state.tally[col as number][d];
+    const rn = reverseName(state, col as number, src);
+    const port = src < 0 ? "—" : `#${src + 1}`;
     const diverged = state.diverged.includes(k), pending = state.pending.includes(k);
+    const shown = sub !== undefined ? vsName(state, sub) : rn.unmapped ? undefined : rn.name;
     return {
-      text: name, value: sub !== undefined ? vsName(state, sub) : name, sub: sub !== undefined ? vsName(state, sub) : undefined, diverged, pending, lock,
-      title: [`${state.names.dests[d]} ${state.levels[col]}: ${name}`, sub !== undefined && `subscribed to ${vsName(state, sub)}`, diverged && "DIVERGED (external change)", pending && "pending confirmation", lock && `${lock}ed by ${state.locks[d].owner}`].filter(Boolean).join(" · "),
+      text: sub !== undefined ? port : rn.unmapped ? port : rn.name, port: sub === undefined && !rn.unmapped && src >= 0 ? port : undefined,
+      value: shown ?? "", sub: sub !== undefined ? shown : undefined, unmapped: rn.unmapped && sub === undefined, diverged, pending, lock,
+      title: [`${vd.name} ${state.levels[col as number]} (dest ${d + 1}): ${rn.unmapped ? `source ${src + 1} — no virtual source mapped` : `${rn.name} (source ${port})`}`, sub !== undefined && `subscribed to ${vsName(state, sub)}`, diverged && "DIVERGED (external change)", pending && "pending confirmation", lock && `${lock}ed by ${state.locks[id].owner}`].filter(Boolean).join(" · "),
     };
   }, [state]);
   return <SpreadGrid testId="routing-grid" rows={rows} rowHeader="Destination" cols={cols} names={state} errors={errors} presets={presets}
-    cell={cell}
-    onEntries={onEntries}
+    cell={cell} onEntries={onEntries}
     extraCols={[{ headerName: "", colId: "lk", pinned: "left", width: 44, cellRenderer: (p: any) => {
       const d = p.data.key, lock = state.locks[d], next = !lock ? "protect" : lock.mode === "protect" ? "lock" : null;
       return <button className="lockbtn" title="none → protect → lock" onClick={() => api("PUT", `/api/locks/${d}`, { mode: next }).catch((e) => alert(e.message))}>{lock ? (lock.mode === "lock" ? "🔒" : "P") : "–"}</button>;
     } }]} />;
 }
 
-function VsToolbar({ state, setMsg }: any) {
-  const [name, setName] = useState("");
-  return <><input placeholder="new virtual source name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.target as any).nextSibling.click()} />
-    <button onClick={async () => { try { await api("POST", "/api/vsources", { name }); setName(""); setMsg({ text: `created ${name}` }); } catch (e: any) { setMsg({ text: e.message, error: true }); } }}>Add</button>
-    <span className="hint">Type a source or another virtual source per level · empty + Enter clears a level · paste / fill-down work here too · subscribed destinations follow, locked ones are reported held</span></>;
+function download(name: string, text: string) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" })); a.download = name; a.click();
 }
 
-function VsGrid({ state, setMsg, errors, flash }: any) {
-  const rows = state.vsources.map((v: any) => ({ key: v.id, label: v.name }));
-  const cols: GridCol[] = state.levels.map((n: string, i: number) => ({ id: i, header: n, width: 104 }));
-  const subCount = (id: number) => Object.values(state.subs).filter((v) => v === id).length;
+function CfgToolbar({ kind, state, setMsg }: any) {
+  const [replace, setReplace] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const label = kind === "sources" ? "virtual sources" : "virtual destinations";
+  const report = (r: any) => setMsg({ text: `${label}: ${r.created} created, ${r.updated} updated${r.removed ? `, ${r.removed} removed` : ""}${r.held?.length ? `, ${r.held.length} held` : ""}${r.failures?.length ? ` · ${r.failures.join("; ")}` : ""}`, error: !!r.failures?.length });
+  return <>
+    <button data-testid="cfg-export" onClick={async () => { try { const r = await fetch(`/api/config/${kind}/csv`, { headers: { authorization: `Bearer ${token}` } }); download(`surge-virtual-${kind}.csv`, await r.text()); } catch (e: any) { setMsg({ text: e.message, error: true }); } }}>Export CSV</button>
+    <button onClick={() => file.current?.click()}>Import CSV…</button>
+    <input ref={file} type="file" accept=".csv,.tsv,.txt,text/csv" data-testid="cfg-import" style={{ display: "none" }} onChange={async (e) => {
+      const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
+      try { report(await api("POST", `/api/config/${kind}/import`, { csv: await f.text(), replace })); } catch (x: any) { setMsg({ text: `Import rejected, nothing changed — ${x.message}`, error: true }); }
+    }} />
+    <label className="toggle" title="remove entries not in the file"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> replace all</label>
+    <button title={`create ${kind === "sources" ? "SRC nnn → source n" : "DST nnn → destination n"} on every level for the whole router size`} onClick={async () => {
+      if (!confirm(`Create 1:1 ${label} for all ${kind === "sources" ? state.size.sources : state.size.dests} ports? Existing names are kept.`)) return;
+      try { report(await api("POST", `/api/config/${kind}/generate`, {})); } catch (x: any) { setMsg({ text: x.message, error: true }); }
+    }}>Generate 1:1</button>
+    <span className="hint">Spreadsheet: type in a cell, paste a block from Excel (name + V…A16 columns), Ctrl+D fill down · blank rows at the bottom create new entries · {kind === "sources" ? "levels take a physical source number or another virtual source's name" : "levels take a physical destination number"} · numbers are 1-based</span>
+  </>;
+}
+
+const BLANK_ROWS = 20;
+
+function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
+  const list: any[] = kind === "sources" ? state.vsources : state.vdests;
+  const rows = useMemo(() => [...list.map((v) => ({ key: v.id, label: v.name })), ...Array.from({ length: BLANK_ROWS }, (_, i) => ({ key: -(i + 1), label: "" }))], [list]);
+  const cols = useMemo<GridCol[]>(() => [{ id: "name", header: kind === "sources" ? "Virtual source" : "Virtual destination", pinned: true, width: 170, suggest: false, placeholder: "name…" },
+    ...state.levels.map((n: string, i: number) => ({ id: i, header: n, width: 92, suggest: kind === "sources", placeholder: kind === "sources" ? "number or VS" : "number" }))], [state.levels, kind]);
+  const raw = useCallback((id: number, col: Col): string => {
+    const v = list.find((x) => x.id === id); if (!v) return "";
+    if (col === "name") return v.name;
+    const t = v.levels[col as number]; if (t === undefined) return "";
+    if (kind === "dests") return String(t + 1);
+    return t.t === "p" ? String(t.port + 1) : vsName(state, t.id) ?? "";
+  }, [list, kind, state]);
   const cell = useCallback((id: number, col: Col): CellView => {
-    const t: Target | undefined = state.vsources.find((v: any) => v.id === id)?.levels[col as number];
-    if (!t) return { text: "", muted: true };
-    return t.t === "p" ? { text: state.names.sources[t.port] } : { text: vsName(state, t.id), sub: vsName(state, t.id), title: `→ resolves via ${vsName(state, t.id)}` };
-  }, [state]);
+    const text = raw(id, col);
+    if (kind === "sources" && typeof col === "number") {
+      const t = list.find((x) => x.id === id)?.levels[col];
+      if (t?.t === "v") return { text: "", value: text, sub: text, title: `follows virtual source ${text}` };
+    }
+    return { text, muted: id < 0 };
+  }, [raw, kind, list]);
+  const subCount = (id: number) => kind === "sources" ? Object.values(state.subs).filter((v) => v === id).length : 0;
+
   const onEntries = async (entries: Entry[]) => {
-    const errs = new Map<string, string>(); const ops: [number, number, Target | null][] = [];
+    const errs = new Map<string, string>();
+    const renames: [number, string][] = []; const touched = new Map<number, Record<string, string>>();
+    const pending = new Set(entries.filter((x) => x.col === "name" && x.dest < 0).map((x) => x.text.trim().toLowerCase()).filter(Boolean));
     for (const e of entries) {
-      if (!e.text.trim()) { ops.push([e.dest, e.col as number, null]); continue; }
-      const r = resolveName(e.text, state);
-      if (!r.ok) errs.set(ck(e.dest, e.col), r.error); else ops.push([e.dest, e.col as number, r.target]);
+      if (e.col === "name") {
+        const n = e.text.trim();
+        if (e.dest >= 0) { if (!n) errs.set(ck(e.dest, e.col), "name cannot be empty (use ✕ to delete)"); else if (n !== raw(e.dest, "name")) renames.push([e.dest, n]); continue; }
+      } else if (typeof e.col === "number") {
+        const r = parseConfigCell(kind, e.text, state, e.dest >= 0 ? e.dest : undefined);
+        if (!r.ok && !(kind === "sources" && pending.has(e.text.trim().toLowerCase()))) { errs.set(ck(e.dest, e.col), r.error); continue; }
+      }
+      const cur = touched.get(e.dest) ?? {}; cur[String(e.col)] = e.text.trim(); touched.set(e.dest, cur);
+    }
+    const bulk: { name: string; levels: Record<number, string> }[] = [];
+    for (const [id, ch] of touched) {
+      const name = ch.name ?? raw(id, "name");
+      if (!name) { if (Object.values(ch).some(Boolean)) Object.keys(ch).forEach((c) => errs.set(ck(id, c === "name" ? "name" : +c), "type a name in this row first")); continue; }
+      const levels: Record<number, string> = {};
+      state.levels.forEach((_: any, l: number) => { levels[l] = ch[String(l)] ?? raw(id, l); });
+      if (kind === "sources") for (const l in levels) { const v = levels[l]; if (v && !/^\d+$/.test(v)) levels[l] = (parseConfigCell(kind, v, state) as any).value ?? v; }
+      bulk.push({ name, levels });
     }
     if (errs.size) { flash(errs); setMsg({ text: `Nothing changed — ${[...errs.values()][0]}`, error: true }); return; }
-    let rer = 0, held = 0;
-    for (const [id, l, target] of ops) {
-      try { const r = await api("PUT", `/api/vsources/${id}/levels/${l}`, { target }); rer += r.rerouted.length; held += r.held.length; }
-      catch (x: any) { flash(new Map([[ck(id, l), x.message]])); setMsg({ text: x.message, error: true }); return; }
-    }
-    setMsg({ text: `repoint: ${ops.length} level(s), ${rer} destination(s) rerouted${held ? `, ${held} held` : ""}`, error: held > 0 });
+    try {
+      for (const [id, n] of renames) await api("PATCH", `/api/${kind === "sources" ? "vsources" : "vdests"}/${id}`, { name: n });
+      if (bulk.length) {
+        const r = await api("POST", `/api/config/${kind}/bulk`, { rows: bulk });
+        setMsg({ text: `${renames.length ? `${renames.length} renamed, ` : ""}${r.created} created, ${r.updated} updated${r.held?.length ? ` · ${r.held.length} held (locked destinations not rerouted)` : ""}${r.failures?.length ? ` · ${r.failures.join("; ")}` : ""}`, error: !!(r.held?.length || r.failures?.length) });
+      } else setMsg({ text: `${renames.length} renamed` });
+    } catch (x: any) { setMsg({ text: `Nothing changed — ${x.message}`, error: true }); }
   };
-  return <SpreadGrid testId="vs-grid" rows={rows} rowHeader="Virtual source" cols={cols} names={state} errors={errors} presets={new Map()}
-    excludeSelf={(id) => vsName(state, id)} cell={cell} onEntries={onEntries}
+  return <SpreadGrid testId={`cfg-${kind}`} rows={rows} rowHeader="" hideRowHeader cols={cols} names={state} errors={errors} presets={new Map()}
+    excludeSelf={(id) => (id >= 0 ? raw(id, "name") : "")} cell={cell} onEntries={onEntries}
     extraCols={[
-      { headerName: "Subs", colId: "subs", pinned: "left", width: 60, valueGetter: (p: any) => subCount(p.data.key) },
-      { headerName: "", colId: "del", pinned: "left", width: 50, cellRenderer: (p: any) => <button className="lockbtn" title="delete" onClick={() => api("DELETE", `/api/vsources/${p.data.key}`).catch((e) => setMsg({ text: e.message, error: true }))}>✕</button> },
+      ...(kind === "sources" ? [{ headerName: "Subs", colId: "subs", pinned: "left" as const, width: 58, valueGetter: (p: any) => (p.data.key < 0 ? "" : subCount(p.data.key)) }] : []),
+      { headerName: "", colId: "del", pinned: "left", width: 44, cellRenderer: (p: any) => p.data.key < 0 ? null : <button className="lockbtn" title="delete" onClick={() => {
+        if (!confirm(`Delete ${raw(p.data.key, "name")}?`)) return;
+        api("DELETE", `/api/${kind === "sources" ? "vsources" : "vdests"}/${p.data.key}`).catch((e) => setMsg({ text: e.message, error: true }));
+      }}>✕</button> },
     ]} />;
+}
+
+function SizePage({ state, setMsg }: any) {
+  const [f, setF] = useState({ sources: state.size.sources, dests: state.size.dests, matrix: state.matrix + 1 });
+  const o = state.outOfRange;
+  return <div>
+    <div className="cfg-size">
+      <label>Sources<input type="number" min={1} max={65535} value={f.sources} data-testid="size-sources" onChange={(e) => setF({ ...f, sources: +e.target.value })} /></label>
+      <label>Destinations<input type="number" min={1} max={65535} value={f.dests} data-testid="size-dests" onChange={(e) => setF({ ...f, dests: +e.target.value })} /></label>
+      <label>SW-P-08 matrix<input type="number" min={1} max={16} value={f.matrix} onChange={(e) => setF({ ...f, matrix: +e.target.value })} /></label>
+      <button className="primary" data-testid="size-save" onClick={async () => { try { await api("PUT", "/api/config/size", { sources: f.sources, dests: f.dests, matrix: f.matrix - 1 }); setMsg({ text: `router size set to ${f.dests} × ${f.sources}, matrix ${f.matrix}; re-reading tally` }); } catch (x: any) { setMsg({ text: x.message, error: true }); } }}>Save & re-read tally</button>
+      <button onClick={() => api("POST", "/api/resync").then(() => setMsg({ text: "tally dump requested" }))}>Re-read tally</button>
+    </div>
+    <div className="cfg-note">
+      <p>The router size is set here, not discovered: SW-P-08 has no size query. Set it to the Ultrix's configured source and destination counts (or larger). Tally for ports beyond the size is ignored and counted below.</p>
+      {o.dests > 0 && <p style={{ color: "#e6a23c" }} data-testid="oor">⚠ The router reported {o.dests} crosspoint(s) outside this size (highest destination {o.maxDest + 1}, highest source {o.maxSrc + 1}). Increase the size to see them.</p>}
+      <p>Driver: {state.driver?.dumpFrames ?? 0} dump frames, {state.driver?.dumpEntries ?? 0} entries, levels dumped: {(state.driver?.levelsDumped ?? []).map((l: number) => state.levels[l]).join(" ") || "none"}{state.driver?.otherMatrix ? ` · ${state.driver.otherMatrix} messages for another matrix ignored` : ""}{state.driver?.unknownCmds?.length ? ` · unknown commands received: ${state.driver.unknownCmds.join(", ")}` : ""}</p>
+    </div>
+  </div>;
 }
 
 function Side({ state, alerts, clear }: any) {
   const div: string[] = state.diverged;
+  const vdFor = (d: number, l: number) => state.vdests.find((v: any) => v.levels[l] === d)?.name ?? `dest ${d + 1}`;
   return <aside>
     <h3>Diverged subscriptions ({div.length})</h3>
     {div.map((k) => { const [d, l] = k.split(":").map(Number); return <div key={k} className="alert">
-      {state.names.dests[d]} {state.levels[l]}: now {state.names.sources[state.tally[l][d]]}, wants {vsName(state, state.subs[k])}
+      {vdFor(d, l)} {state.levels[l]}: now {reverseName(state, l, state.tally[l][d]).name}, wants {vsName(state, state.subs[k])}
       <div><button onClick={() => api("POST", `/api/divergence/${d}/${l}`, { action: "reassert" })}>Reassert</button> <button onClick={() => api("POST", `/api/divergence/${d}/${l}`, { action: "release" })}>Release</button></div></div>; })}
     <h3>Alerts <button style={{ fontSize: 10, padding: "0 6px" }} onClick={clear}>clear</button></h3>
     {alerts.map((a: any, i: number) => <div key={i} className={`alert ${a.severity}`}>{new Date(a.ts).toLocaleTimeString()} {a.message}</div>)}
     <h3>Legend</h3>
-    <div className="legend"><span className="xc sub"><b className="vs">VS</b> subscribed</span><span className="xc div">diverged</span><span className="xc pend">pending</span><span className="xc preset">preset</span><span className="xc err">invalid</span></div>
+    <div className="legend"><span className="xc sub"><b className="vs">VS</b> virtual source</span><span className="xc unmapped">#n unmapped</span><span className="xc div">diverged</span><span className="xc pend">pending</span><span className="xc preset">preset</span><span className="xc err">invalid</span></div>
   </aside>;
 }

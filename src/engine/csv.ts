@@ -1,0 +1,102 @@
+// CSV import/export for the configuration tables. Format (header required):
+//   name,V,A1,…,A16
+// Source cells: a physical Ultrix source number (1-based), another virtual source's name (that level follows it), or blank.
+// Destination cells: a physical Ultrix destination number (1-based) or blank. Comma, semicolon or tab separated.
+import { Engine, Target } from "./engine.js";
+
+export type Kind = "sources" | "dests";
+
+export function parseCsv(text: string): string[][] {
+  const lines = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const first = lines.split("\n")[0] ?? "";
+  const sep = first.includes("\t") ? "\t" : first.split(";").length > first.split(",").length ? ";" : ",";
+  const rows: string[][] = []; let row: string[] = [], f = "", q = false;
+  for (let i = 0; i < lines.length; i++) {
+    const c = lines[i];
+    if (q) { if (c === '"') { if (lines[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; continue; }
+    if (c === '"' && f === "") q = true;
+    else if (c === sep) { row.push(f); f = ""; }
+    else if (c === "\n") { row.push(f); rows.push(row); row = []; f = ""; }
+    else f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows.filter((r) => r.some((x) => x.trim() !== ""));
+}
+
+const esc = (s: string) => (/[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+export function toCsv(e: Engine, kind: Kind): string {
+  const head = ["name", ...e.levels];
+  const rows = kind === "dests"
+    ? [...e.vdests.values()].map((v) => [v.name, ...e.levels.map((_, l) => (v.levels[l] === undefined ? "" : String(v.levels[l] + 1)))])
+    : [...e.vsources.values()].map((v) => [v.name, ...e.levels.map((_, l) => { const t = v.levels[l]; return !t ? "" : t.t === "p" ? String(t.port + 1) : e.vsources.get(t.id)?.name ?? ""; })]);
+  return [head, ...rows].map((r) => r.map(esc).join(",")).join("\n") + "\n";
+}
+
+export interface ImportRow { name: string; levels: Record<number, string> }
+
+/** Validate rows and apply them as an upsert by name (replace=true also deletes rows absent from the import). All-or-nothing on validation errors. */
+export function importRows(e: Engine, kind: Kind, rows: ImportRow[], opts: { replace?: boolean; actor?: string } = {}) {
+  const actor = opts.actor ?? "import", errors: string[] = [];
+  const names = new Map<string, number>();
+  rows.forEach((r, i) => { const n = r.name.trim().toLowerCase(); if (!n) errors.push(`row ${i + 1}: name required`); else if (names.has(n)) errors.push(`row ${i + 1}: duplicate name "${r.name}"`); else names.set(n, i); });
+  const pool = kind === "dests" ? e.vdests : e.vsources;
+  const existing = new Map([...pool.values()].map((v) => [v.name.toLowerCase(), v.id]));
+  rows.forEach((r, i) => {
+    for (const [l, raw] of Object.entries(r.levels)) {
+      const v = raw.trim(); if (!v) continue; const L = e.levels[+l];
+      if (/^\d+$/.test(v)) {
+        const n = +v, max = kind === "dests" ? e.size.dests : e.size.sources;
+        if (n < 1 || n > max) errors.push(`row ${i + 1} "${r.name}" ${L}: ${kind === "dests" ? "destination" : "source"} ${n} out of range (1–${max})`);
+      } else if (kind === "dests") errors.push(`row ${i + 1} "${r.name}" ${L}: "${v}" is not a destination number`);
+      else if (!names.has(v.toLowerCase()) && !existing.has(v.toLowerCase())) errors.push(`row ${i + 1} "${r.name}" ${L}: unknown virtual source "${v}"`);
+      else if (v.toLowerCase() === r.name.trim().toLowerCase()) errors.push(`row ${i + 1} "${r.name}" ${L}: cannot point at itself`);
+    }
+  });
+  if (opts.replace) for (const [n, id] of existing) if (!names.has(n)) {
+    if (kind === "sources") {
+      const v = e.vsources.get(id)!;
+      if ([...e.subs.values()].includes(id)) errors.push(`cannot remove "${v.name}": destinations are subscribed to it`);
+    }
+  }
+  if (errors.length) return { ok: false as const, errors };
+
+  let created = 0, updated = 0, removed = 0; const held: string[] = [];
+  const ids = new Map<string, number>();
+  for (const r of rows) {
+    const id = existing.get(r.name.trim().toLowerCase());
+    if (id !== undefined) { ids.set(r.name.trim().toLowerCase(), id); updated++; continue; }
+    const v = kind === "dests" ? e.createVDest(r.name, {}, actor) : e.createVSource(r.name.trim(), {}, actor); ids.set(r.name.trim().toLowerCase(), v.id); created++;
+  }
+  const failures: string[] = [];
+  for (const r of rows) {
+    const id = ids.get(r.name.trim().toLowerCase())!;
+    for (let l = 0; l < e.levels.length; l++) {
+      if (!(l in r.levels)) continue;
+      const v = (r.levels[l] ?? "").trim();
+      try {
+        if (kind === "dests") { const d = v ? +v - 1 : null; if (e.vdests.get(id)!.levels[l] !== (d ?? undefined)) e.setVDestLevel(id, l, d, actor); }
+        else {
+          const t: Target | null = !v ? null : /^\d+$/.test(v) ? { t: "p", port: +v - 1 } : { t: "v", id: ids.get(v.toLowerCase()) ?? existing.get(v.toLowerCase())! };
+          const cur = e.vsources.get(id)!.levels[l];
+          if (JSON.stringify(cur ?? null) !== JSON.stringify(t)) { const out = e.repoint(id, l, t, actor); out.held.forEach((h) => held.push(`${h.dest + 1}: ${h.reason}`)); }
+        }
+      } catch (x: any) { failures.push(`"${r.name}" ${e.levels[l]}: ${x.message}`); }
+    }
+  }
+  if (opts.replace) for (const [n, id] of existing) if (!names.has(n)) {
+    try { kind === "dests" ? e.deleteVDest(id, actor) : e.deleteVSource(id, actor); removed++; } catch (x: any) { failures.push(`remove: ${x.message}`); }
+  }
+  return { ok: true as const, created, updated, removed, held, failures };
+}
+
+export function importCsv(e: Engine, kind: Kind, text: string, opts: { replace?: boolean; actor?: string } = {}) {
+  const rows = parseCsv(text);
+  if (!rows.length) return { ok: false as const, errors: ["empty CSV"] };
+  const head = rows[0].map((h) => h.trim().toLowerCase());
+  if (head[0] !== "name") return { ok: false as const, errors: [`first column header must be "name" (got "${rows[0][0]}")`] };
+  const cols = head.slice(1).map((h) => e.levels.findIndex((l) => l.toLowerCase() === h));
+  const bad = head.slice(1).filter((_, i) => cols[i] < 0 && head[i + 1] !== "");
+  if (bad.length) return { ok: false as const, errors: [`unknown level column(s): ${bad.join(", ")} (expected ${e.levels.join(", ")})`] };
+  return importRows(e, kind, rows.slice(1).map((r) => ({ name: r[0] ?? "", levels: Object.fromEntries(cols.map((l, i) => [l, r[i + 1] ?? ""]).filter(([l]) => (l as number) >= 0)) })), opts);
+}

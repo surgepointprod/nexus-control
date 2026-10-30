@@ -33,3 +33,8 @@ aside{width:300px;border-left:1px solid #333;padding:8px;overflow:auto;font-size
 .se-list li{padding:4px 6px;cursor:pointer;display:flex;gap:6px} .se-list li.hi{background:#2d6cdf}
 .se-list .k{font-size:9px;padding:1px 4px;border-radius:3px;background:#444;min-width:26px;text-align:center}.se-list .k.vs{background:#284d7a}
 .legend{display:flex;flex-wrap:wrap;gap:4px}.legend span{padding:2px 6px;border:1px solid #333}
+.xc.unmapped .cv>span:first-child{color:#ff9f43} .xc.unmapped .cv>span:first-child::after{content:" unmapped";font-size:9px;color:#b07a3a;margin-left:4px}
+.xc.nolvl{background:repeating-linear-gradient(135deg,#1a1c20,#1a1c20 4px,#202329 4px,#202329 8px) !important;color:#555}
+.xc.namecol{font-weight:600;color:#e6e6e6}
+.cfg-size{display:flex;gap:16px;align-items:end;padding:16px;flex-wrap:wrap} .cfg-size label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:#aaa}
+.cfg-size input{width:90px} .cfg-note{padding:0 16px;color:#999;font-size:12px;max-width:900px;line-height:1.5}

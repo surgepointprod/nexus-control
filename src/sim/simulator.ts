@@ -1,6 +1,6 @@
 import net from "node:net";
 import { encodeFrame, FrameParser, ACK_FRAME, NAK_FRAME } from "../swp08/codec.js";
-import { decode, ext } from "../swp08/messages.js";
+import { decode, ext, std } from "../swp08/messages.js";
 
 /** Minimal Ultrix-like SW-P-08 router simulator (TCP server). Levels default 17 (V + A1..A16). */
 export class UltrixSimulator {
@@ -11,7 +11,11 @@ export class UltrixSimulator {
   /** test hook: NAK the next N frames */
   nakNext = 0;
 
-  constructor(public o: { sources: number; dests: number; levels?: number; port?: number }) {
+  /**
+   * dumpMode: how the sim answers tally dump requests — "ext" (151 to 149), "std" (ignores 149, answers 21 with cmd 23),
+   * "none" (ignores all dump requests; only interrogate works). Used to test that discovery copes with real-router variety.
+   */
+  constructor(public o: { sources: number; dests: number; levels?: number; port?: number; dumpMode?: "ext" | "std" | "none" }) {
     const L = o.levels ?? 17;
     this.xpt = Array.from({ length: L }, () => Array.from({ length: o.dests }, (_, d) => d % o.sources));
     this.server = net.createServer((s) => this.onClient(s));
@@ -52,8 +56,10 @@ export class UltrixSimulator {
           s.write(encodeFrame(ext.tally({ matrix: 0, level: m.level, dest: m.dest, src })));
         } else if (m.kind === "dumpRequest") {
           const row = this.xpt[m.level]; if (!row) continue;
+          const mode = this.o.dumpMode ?? "ext", extReq = it.data[0] === 149;
+          if (mode === "none" || (mode === "ext") !== extReq) continue;
           for (let i = 0; i < row.length; i += 64)
-            s.write(encodeFrame(ext.dumpWord(0, m.level, i, row.slice(i, i + 64))));
+            s.write(encodeFrame(extReq ? ext.dumpWord(0, m.level, i, row.slice(i, i + 64)) : std.dumpWord(0, m.level, i, row.slice(i, i + 64))));
         }
       }
     });

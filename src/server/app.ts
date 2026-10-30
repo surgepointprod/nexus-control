@@ -7,25 +7,24 @@ import { Engine, Target } from "../engine/engine.js";
 import { Store } from "../engine/store.js";
 import { Swp08Driver } from "../swp08/driver.js";
 import { Auth } from "./auth.js";
+import { importCsv, importRows, toCsv, Kind } from "../engine/csv.js";
 
 export interface AppConfig {
   routerHost: string; routerPort: number; sources: number; dests: number; levels: number;
-  dbFile?: string; httpPort: number; user: string; password: string; webDist?: string; matrixModeSwap?: boolean; debugFrames?: boolean;
+  /** sources/dests are only the initial router size for a new (or v1-migrated) database; afterwards it is set on the Configuration page */
+  dbFile?: string; dumpWaitMs?: number; httpPort: number; user: string; password: string; webDist?: string; matrixModeSwap?: boolean; debugFrames?: boolean;
 }
 
 export async function buildApp(cfg: AppConfig) {
   const store = await Store.open(cfg.dbFile);
-  const driver = new Swp08Driver({ host: cfg.routerHost, port: cfg.routerPort, levels: cfg.levels, matrixModeSwap: cfg.matrixModeSwap, debugFrames: cfg.debugFrames });
+  const driver = new Swp08Driver({ host: cfg.routerHost, port: cfg.routerPort, levels: cfg.levels, matrixModeSwap: cfg.matrixModeSwap, debugFrames: cfg.debugFrames, dumpWaitMs: cfg.dumpWaitMs });
   const engine = new Engine(store, driver, { sources: cfg.sources, dests: cfg.dests, levels: cfg.levels });
   const auth = new Auth(store); auth.ensureUser(cfg.user, cfg.password);
   driver.on("state", (up) => engine.setRouterUp(up));
   driver.on("connected", (x) => engine.onConnected(x.level, x.dest, x.src));
   driver.on("dump", (l, f, s) => engine.onDump(l, f, s));
-
-  const names = {
-    sources: Array.from({ length: cfg.sources }, (_, i) => `SRC ${String(i + 1).padStart(3, "0")}`),
-    dests: Array.from({ length: cfg.dests }, (_, i) => `DST ${String(i + 1).padStart(3, "0")}`),
-  };
+  driver.setMatrix(engine.matrix);
+  driver.on("resynced", () => engine.fillGaps().then((n) => n && engine.emit("change", { type: "resync", interrogated: n })));
 
   const app = Fastify({ logger: false });
   const bearer = (h?: string) => (h?.startsWith("Bearer ") ? h.slice(7) : null);
@@ -52,24 +51,74 @@ export async function buildApp(cfg: AppConfig) {
     return { token };
   });
   app.post("/api/logout", async (req) => { auth.logout(bearer(req.headers.authorization)!); return { ok: true }; });
-  app.get("/api/state", async () => ({ ...engine.snapshot(), names, driver: driver.stats }));
+  app.get("/api/state", async () => ({ ...engine.snapshot(), driver: driver.stats }));
   app.get("/api/debug/frames", async () => ({ enabled: !!cfg.debugFrames, frames: driver.frameLog }));
   app.get("/api/log", async () => engine.recentLog());
+  const user = (req: any) => req.user as string;
+  const id = (req: any) => +(req.params as any).id;
   app.post("/api/take", async (req) => {
     const b = req.body as any;
-    return engine.take(b.dest, parseTarget(b.source), b.levels, (req as any).user + (b.panel ? `@${b.panel}` : ""));
+    if (!Number.isInteger(b?.vdest) || !Number.isInteger(b?.vsource)) throw new Error("body must be {vdest, vsource, levels?}");
+    return engine.takeV(b.vdest, b.vsource, b.levels, user(req) + (b.panel ? `@${b.panel}` : ""));
   });
-  const checkName = (n: string) => { if (names.sources.some((s) => s.toLowerCase() === n.trim().toLowerCase())) throw new Error(`"${n}" is already a physical source name`); if (!n.trim()) throw new Error("name required"); };
+  // virtual sources: levels map to {t:'p',port} (physical, 0-based) or {t:'v',id} (follows another virtual source)
   app.post("/api/vsources", async (req) => {
-    const b = req.body as any; checkName(String(b.name ?? "")); const levels: Record<number, Target> = {};
+    const b = req.body as any; const levels: Record<number, Target> = {};
+    if (!String(b.name ?? "").trim()) throw new Error("name required");
     for (const [l, t] of Object.entries(b.levels ?? {})) levels[+l] = parseTarget(t);
-    return engine.createVSource(String(b.name), levels, (req as any).user);
+    return engine.createVSource(String(b.name).trim(), levels, user(req));
   });
-  app.patch("/api/vsources/:id", async (req) => { checkName(String((req.body as any).name ?? "")); engine.renameVSource(+(req.params as any).id, String((req.body as any).name)); return { ok: true }; });
-  app.delete("/api/vsources/:id", async (req) => { engine.deleteVSource(+(req.params as any).id, (req as any).user); return { ok: true }; });
+  app.patch("/api/vsources/:id", async (req) => {
+    const n = String((req.body as any).name ?? "").trim(); if (!n) throw new Error("name required");
+    if ([...engine.vsources.values()].some((v) => v.id !== id(req) && v.name.toLowerCase() === n.toLowerCase())) throw new Error(`name "${n}" exists`);
+    engine.renameVSource(id(req), n); return { ok: true };
+  });
+  app.delete("/api/vsources/:id", async (req) => { engine.deleteVSource(id(req), user(req)); return { ok: true }; });
   app.put("/api/vsources/:id/levels/:level", async (req) => {
     const p = req.params as any; const b = req.body as any;
-    return engine.repoint(+p.id, +p.level, b?.target ? parseTarget(b.target) : null, (req as any).user);
+    return engine.repoint(+p.id, +p.level, b?.target ? parseTarget(b.target) : null, user(req));
+  });
+  // virtual destinations: levels map to physical destination numbers (0-based)
+  app.post("/api/vdests", async (req) => {
+    const b = req.body as any; const levels: Record<number, number> = {};
+    for (const [l, d] of Object.entries(b.levels ?? {})) levels[+l] = Number(d);
+    return engine.createVDest(String(b.name ?? ""), levels, user(req));
+  });
+  app.patch("/api/vdests/:id", async (req) => { engine.renameVDest(id(req), String((req.body as any).name ?? "")); return { ok: true }; });
+  app.delete("/api/vdests/:id", async (req) => { engine.deleteVDest(id(req), user(req)); return { ok: true }; });
+  app.put("/api/vdests/:id/levels/:level", async (req) => {
+    const p = req.params as any; const d = (req.body as any)?.dest;
+    engine.setVDestLevel(+p.id, +p.level, d === null || d === undefined ? null : Number(d), user(req)); return { ok: true };
+  });
+  // configuration: router size, CSV, bulk
+  const kind = (req: any): Kind => { const k = (req.params as any).kind; if (k !== "sources" && k !== "dests") throw new Error("kind must be sources|dests"); return k; };
+  app.get("/api/config/size", async () => ({ ...engine.size, matrix: engine.matrix }));
+  app.put("/api/config/size", async (req) => {
+    const b = req.body as any; engine.setSize({ sources: +b.sources, dests: +b.dests, matrix: b.matrix === undefined ? undefined : +b.matrix }, user(req));
+    driver.setMatrix(engine.matrix); if (driver.up) driver.resync().catch(() => {});
+    return { ok: true };
+  });
+  app.post("/api/resync", async () => { driver.resync().catch(() => {}); return { ok: true }; });
+  app.get("/api/config/:kind/csv", async (req, reply) => {
+    const k = kind(req);
+    reply.header("content-type", "text/csv; charset=utf-8").header("content-disposition", `attachment; filename="surge-virtual-${k}.csv"`);
+    return toCsv(engine, k);
+  });
+  app.post("/api/config/:kind/import", async (req, reply) => {
+    const b = req.body as any; const r = importCsv(engine, kind(req), String(b?.csv ?? ""), { replace: !!b?.replace, actor: user(req) });
+    if (!r.ok) reply.code(400); return r;
+  });
+  app.post("/api/config/:kind/bulk", async (req, reply) => {
+    const b = req.body as any; const r = importRows(engine, kind(req), b?.rows ?? [], { replace: false, actor: user(req) });
+    if (!r.ok) reply.code(400); return r;
+  });
+  /** Create 1:1 virtual entries (e.g. "SRC 001" → source 1 on every level) for physical ports not already used. */
+  app.post("/api/config/:kind/generate", async (req) => {
+    const k = kind(req), b = (req.body ?? {}) as any; const n = Math.min(+(b.count ?? (k === "dests" ? engine.size.dests : engine.size.sources)), k === "dests" ? engine.size.dests : engine.size.sources);
+    const prefix = String(b.prefix ?? (k === "dests" ? "DST" : "SRC")); const pad = String(n).length < 3 ? 3 : String(n).length;
+    const rows = []; const have = new Set([...(k === "dests" ? engine.vdests : engine.vsources).values()].map((v) => v.name.toLowerCase()));
+    for (let i = 0; i < n; i++) { const name = `${prefix} ${String(i + 1).padStart(pad, "0")}`; if (!have.has(name.toLowerCase())) rows.push({ name, levels: Object.fromEntries(engine.levels.map((_, l) => [l, String(i + 1)])) }); }
+    return importRows(engine, k, rows, { actor: user(req) });
   });
   app.delete("/api/subscriptions/:dest/:level", async (req) => { const p = req.params as any; engine.unsubscribe(+p.dest, +p.level, (req as any).user); return { ok: true }; });
   app.post("/api/divergence/:dest/:level", async (req) => {
@@ -90,7 +139,7 @@ export async function buildApp(cfg: AppConfig) {
   app.server.on("upgrade", (req, sock, head) => {
     const u = new URL(req.url ?? "", "http://x");
     if (u.pathname !== "/ws" || !auth.check(u.searchParams.get("token"))) { sock.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); sock.destroy(); return; }
-    wss.handleUpgrade(req, sock, head, (ws) => { ws.send(JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), names } })); });
+    wss.handleUpgrade(req, sock, head, (ws) => { ws.send(JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats } })); });
   });
   let snapTimer: NodeJS.Timeout | undefined;
   engine.on("change", (ev) => {
@@ -98,7 +147,7 @@ export async function buildApp(cfg: AppConfig) {
     for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(msg);
     if (!snapTimer) snapTimer = setTimeout(() => {
       snapTimer = undefined;
-      const s = JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), names } });
+      const s = JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats } });
       for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(s);
     }, 50);
   });

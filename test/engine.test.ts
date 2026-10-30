@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { Engine } from "../src/engine/engine.js";
 import { Store } from "../src/engine/store.js";
+import { importCsv, toCsv, parseCsv } from "../src/engine/csv.js";
 
 class FakeRouter { sent: [number, number, number][] = []; engine?: Engine; auto = true;
   async connectXpt(l: number, d: number, s: number) { this.sent.push([l, d, s]); if (this.auto) queueMicrotask(() => this.engine!.onConnected(l, d, s)); } }
@@ -61,13 +62,16 @@ describe("engine", () => {
 
   it("locks block everyone, protects block other owners; repoint reports held", async () => {
     const v = e.createVSource("V", { 0: { t: "p", port: 1 } });
-    e.take(1, { t: "v", id: v.id }, [0], "alice"); e.take(2, { t: "v", id: v.id }, [0], "alice"); await tick();
-    e.setLock(1, "lock", "alice"); e.setLock(2, "protect", "alice");
-    expect(e.take(1, { t: "p", port: 5 }, [0], "alice").held).toHaveLength(1);
-    expect(e.take(2, { t: "p", port: 5 }, [0], "bob").held[0].reason).toMatch(/protected/);
+    const d1 = e.createVDest("D1", { 0: 1 }), d2 = e.createVDest("D2", { 0: 2 }), other = e.createVSource("O", { 0: { t: "p", port: 5 } });
+    e.takeV(d1.id, v.id, undefined, "alice"); e.takeV(d2.id, v.id, undefined, "alice"); await tick();
+    e.setLock(d1.id, "lock", "alice"); e.setLock(d2.id, "protect", "alice");
+    expect(e.takeV(d1.id, other.id, undefined, "alice").held).toHaveLength(1);
+    expect(e.takeV(d2.id, other.id, undefined, "bob").held[0].reason).toMatch(/protected/);
+    expect(e.takeV(d2.id, other.id, undefined, "alice").routed).toHaveLength(1); await tick();
+    e.takeV(d2.id, v.id, undefined, "alice"); await tick();
     const out = e.repoint(v.id, 0, { t: "p", port: 8 }, "bob");
     expect(out.held.map((h) => h.dest).sort()).toEqual([1, 2]);
-    expect(() => e.setLock(1, "lock", "bob")).toThrow();
+    expect(() => e.setLock(d1.id, "lock", "bob")).toThrow();
   });
 
   it("flags external-change divergence (policy flag) and supports reassert/release", async () => {
@@ -99,11 +103,78 @@ describe("engine", () => {
 
   it("persists vsources, subscriptions, locks and divergence to SQLite", async () => {
     const v = e.createVSource("PERSIST", { 0: { t: "p", port: 3 }, 2: { t: "p", port: 4 } });
-    e.take(7, { t: "v", id: v.id }, undefined, "u"); e.setLock(7, "protect", "u"); await tick();
+    const vd = e.createVDest("MON 7", { 0: 7, 2: 7 });
+    e.takeV(vd.id, v.id, undefined, "u"); e.setLock(vd.id, "protect", "u"); await tick();
     e.onConnected(2, 7, 9);
     const e2 = new Engine(store, r, { sources: 32, dests: 32, levels: 17 });
     expect(e2.vsources.get(v.id)?.levels[2]).toEqual({ t: "p", port: 4 });
-    expect(e2.subs.get("7:0")).toBe(v.id); expect(e2.locks.get(7)?.mode).toBe("protect"); expect(e2.diverged.has("7:2")).toBe(true);
+    expect(e2.subs.get("7:0")).toBe(v.id); expect(e2.locks.get(vd.id)?.mode).toBe("protect"); expect(e2.vdests.get(vd.id)?.levels).toEqual({ 0: 7, 2: 7 }); expect(e2.diverged.has("7:2")).toBe(true);
     expect(e2.createVSource("NEXT").id).toBeGreaterThan(v.id);
+  });
+});
+
+describe("virtual sources × virtual destinations", () => {
+  it("maps each level through both mappings, skipping and reporting levels missing on either side", async () => {
+    const cam = e.createVSource("CAM 1", { 0: { t: "p", port: 10 }, 1: { t: "p", port: 11 }, 2: { t: "p", port: 12 } });
+    const mon = e.createVDest("MON A", { 0: 20, 1: 21, 3: 23 });
+    const res = e.takeV(mon.id, cam.id, undefined, "u"); await tick();
+    expect(res.routed).toEqual([{ level: 0, dest: 20, src: 10 }, { level: 1, dest: 21, src: 11 }]);
+    expect(res.skipped.map((x) => x.reason)).toEqual(["MON A has no A2 destination", "CAM 1 has no A3 source"]);
+    expect(e.tally[0][20]).toBe(10); expect(e.tally[1][21]).toBe(11);
+    expect(e.subs.get("20:0")).toBe(cam.id); expect(e.subs.get("21:1")).toBe(cam.id);
+    expect(e.takeV(mon.id, cam.id, [2], "u").skipped).toHaveLength(1);
+  });
+
+  it("a virtual source pointing at another virtual source still subscribes and follows repoints", async () => {
+    const cam = e.createVSource("CAM", { 0: { t: "p", port: 1 } });
+    const pgm = e.createVSource("PGM", { 0: { t: "v", id: cam.id } });
+    const mon = e.createVDest("MON", { 0: 4 });
+    e.takeV(mon.id, pgm.id, undefined, "u"); await tick(); expect(e.tally[0][4]).toBe(1);
+    e.repoint(cam.id, 0, { t: "p", port: 2 }); await tick(); expect(e.tally[0][4]).toBe(2);
+  });
+
+  it("router size is configured (not discovered); out-of-range tallies are counted and alerted", async () => {
+    const alerts: any[] = []; e.on("change", (c) => c.type === "alert" && alerts.push(c));
+    e.onConnected(0, 40, 3); e.onDump(1, 30, [1, 2, 3]);
+    expect(e.outOfRange.dests).toBe(2); expect(e.outOfRange.maxDest).toBe(40); expect(alerts).toHaveLength(1);
+    e.setSize({ sources: 128, dests: 64 }); expect(e.tally[0]).toHaveLength(64);
+    e.onConnected(0, 40, 100); expect(e.tally[0][40]).toBe(100);
+    const vd = e.createVDest("X", { 0: 60 }); expect(() => e.setSize({ sources: 128, dests: 32 })).toThrow(/beyond 32/);
+    const e2 = new Engine(store, r, { sources: 8, dests: 8, levels: 17 }); expect(e2.size.dests).toBe(64); expect(e2.vdests.get(vd.id)).toBeTruthy();
+  });
+
+  it("fillGaps interrogates mapped crosspoints the tally dump did not report", async () => {
+    const asked: string[] = []; (r as any).interrogate = async (l: number, d: number) => { asked.push(`${l}:${d}`); };
+    e.createVDest("A", { 0: 3, 1: 3 }); e.createVDest("B", { 0: 5 });
+    e.onDump(0, 0, Array(4).fill(0)); // dest 0..3 known on V only
+    asked.length = 0; expect(await e.fillGaps()).toBe(2); expect(asked.sort()).toEqual(["0:5", "1:3"]);
+  });
+
+  it("CSV import upserts by name, validates all-or-nothing, and round-trips through export", () => {
+    const bad = importCsv(e, "sources", "name,V,A1\nCAM 1,1,PGM\nCAM 2,99,\n");
+    expect(bad.ok).toBe(false); expect((bad as any).errors.join("|")).toMatch(/unknown virtual source "PGM".*out of range/);
+    expect(e.vsources.size).toBe(0);
+    const ok = importCsv(e, "sources", 'name,V,A1,A2\n"CAM, 1",1,2,\nPGM,"CAM, 1","CAM, 1",5\n');
+    expect(ok).toMatchObject({ ok: true, created: 2 });
+    const pgm = [...e.vsources.values()].find((v) => v.name === "PGM")!;
+    expect(e.resolve(pgm.id, 1)).toBe(1); expect(pgm.levels[2]).toEqual({ t: "p", port: 4 });
+    expect(importCsv(e, "dests", "name\tV\tA1\nMON 1\t3\t4\nMON 2\t5\t\n")).toMatchObject({ ok: true, created: 2 });
+    expect(importCsv(e, "dests", "name,V\nMON 1,7\n")).toMatchObject({ ok: true, created: 0, updated: 1 });
+    expect([...e.vdests.values()][0].levels).toEqual({ 0: 6, 1: 3 });
+    const csv = toCsv(e, "sources"); expect(parseCsv(csv)[1].slice(0, 4)).toEqual(["CAM, 1", "1", "2", ""]);
+    expect(importCsv(e, "dests", "name,V\nMON 1,abc\n").ok).toBe(false);
+  });
+
+  it("migrates a v1 database: physical dests/sources become 1:1 virtual entries, locks move to the virtual dest", async () => {
+    const s1 = await Store.open();
+    s1.run("INSERT INTO virtual_source VALUES (1,'CAM1')"); s1.run("INSERT INTO vsource_level VALUES (1,0,'p',2)");
+    s1.run("INSERT INTO subscription VALUES (3,0,1,'ok')"); s1.run("INSERT INTO lock VALUES (3,'lock','bob')");
+    const m = new Engine(s1, r, { sources: 4, dests: 5, levels: 17 });
+    expect([...m.vdests.values()].map((v) => v.name)).toEqual(["DST 001", "DST 002", "DST 003", "DST 004", "DST 005"]);
+    expect(m.vdests.get(4)!.levels[16]).toBe(3);
+    expect([...m.vsources.values()].map((v) => v.name)).toEqual(["CAM1", "SRC 001", "SRC 002", "SRC 003", "SRC 004"]);
+    expect(m.locks.get(4)).toEqual({ mode: "lock", owner: "bob" }); expect(m.subs.get("3:0")).toBe(1);
+    const again = new Engine(s1, r, { sources: 4, dests: 5, levels: 17 }); expect(again.vdests.size).toBe(5);
+    const fresh = new Engine(await Store.open(), r, { sources: 4, dests: 5, levels: 17 }); expect(fresh.vdests.size + fresh.vsources.size).toBe(0);
   });
 });

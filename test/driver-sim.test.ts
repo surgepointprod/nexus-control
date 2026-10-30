@@ -6,9 +6,9 @@ const waitFor = async (fn: () => boolean, ms = 3000) => { const t = Date.now(); 
 let cleanup: (() => any)[] = [];
 afterEach(async () => { for (const c of cleanup.reverse()) await c(); cleanup = []; });
 
-async function setup(sources = 300, dests = 300) {
-  const sim = new UltrixSimulator({ sources, dests, levels: 17 }); const port = await sim.listen(0);
-  const drv = new Swp08Driver({ host: "127.0.0.1", port, levels: 17, reconnectMinMs: 50, ackTimeoutMs: 200 });
+async function setup(sources = 300, dests = 300, dumpMode: "ext" | "std" | "none" = "ext") {
+  const sim = new UltrixSimulator({ sources, dests, levels: 17, dumpMode }); const port = await sim.listen(0);
+  const drv = new Swp08Driver({ host: "127.0.0.1", port, levels: 17, reconnectMinMs: 50, ackTimeoutMs: 200, dumpWaitMs: 150 });
   const tally = new Map<string, number>();
   drv.on("connected", (x) => tally.set(`${x.level}:${x.dest}`, x.src));
   drv.on("dump", (l, f, s: number[]) => s.forEach((v, i) => tally.set(`${l}:${f + i}`, v)));
@@ -20,6 +20,16 @@ async function setup(sources = 300, dests = 300) {
 }
 
 describe("driver ↔ simulator over TCP", () => {
+  it("falls back to the standard dump (21→23) when the router ignores the extended request", async () => {
+    const { tally, drv } = await setup(300, 300, "std");
+    await waitFor(() => tally.size === 16 * 300); expect(tally.get("15:299")).toBe(299);
+    expect(drv.stats.levelsDumped).toHaveLength(16);
+  });
+  it("router that ignores dumps can still be read by interrogate", async () => {
+    const { tally, drv, sim } = await setup(300, 300, "none");
+    expect(tally.size).toBe(0); sim.xpt[16][280] = 7;
+    await drv.interrogate(16, 280); await waitFor(() => tally.get("16:280") === 7);
+  });
   it("tally dump on connect covers all 17 levels and >255 dests", async () => {
     const { tally } = await setup();
     await waitFor(() => tally.size === 17 * 300); expect(tally.get("16:299")).toBe(299);

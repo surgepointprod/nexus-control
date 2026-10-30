@@ -1,11 +1,11 @@
 import net from "node:net";
 import { EventEmitter } from "node:events";
 import { encodeFrame, FrameParser, ACK_FRAME, NAK_FRAME } from "./codec.js";
-import { decode, ext, Xpt, Opts } from "./messages.js";
+import { decode, ext, std, Xpt, Opts } from "./messages.js";
 
 export interface DriverOptions extends Opts {
   host: string; port: number; matrix?: number; levels: number;
-  ackTimeoutMs?: number; debugFrames?: boolean; frameLogSize?: number; retries?: number; reconnectMinMs?: number; reconnectMaxMs?: number;
+  ackTimeoutMs?: number; dumpWaitMs?: number; debugFrames?: boolean; frameLogSize?: number; retries?: number; reconnectMinMs?: number; reconnectMaxMs?: number;
 }
 
 /**
@@ -30,7 +30,9 @@ export class Swp08Driver extends EventEmitter {
     this.frameLog.push(e); if (this.frameLog.length > (this.o.frameLogSize ?? 1000)) this.frameLog.shift();
     console.log(`[swp08] ${dir} ${hex}${decoded ? "  ; " + decoded : ""}`);
   }
-  stats = { tx: 0, rx: 0, naks: 0, timeouts: 0, reconnects: 0 };
+  stats = { tx: 0, rx: 0, naks: 0, timeouts: 0, reconnects: 0, dumpFrames: 0, dumpEntries: 0, levelsDumped: [] as number[], otherMatrix: 0, unknownCmds: [] as number[] };
+  private dumped = new Set<number>();
+  setMatrix(m: number) { this.o.matrix = m; }
 
   constructor(private o: DriverOptions) { super(); this.backoff = o.reconnectMinMs ?? 500; }
 
@@ -60,10 +62,20 @@ export class Swp08Driver extends EventEmitter {
     });
   }
 
-  /** Request a tally dump on every level (on connect / reconnect). */
+  /**
+   * Request a tally dump on every level (on connect / reconnect). Extended (149) first; levels that produced no dump
+   * within dumpWaitMs are retried with the standard request (21, levels 0–15). Then 'resynced' fires and the engine
+   * interrogates any mapped crosspoints still unknown, so a router that ignores or truncates dumps is still fully read.
+   */
   async resync() {
-    const m = this.o.matrix ?? 0;
-    for (let l = 0; l < this.o.levels; l++) await this.send(ext.dumpRequest(m, l, this.o));
+    const m = this.o.matrix ?? 0; this.dumped.clear();
+    const wait = () => new Promise((r) => setTimeout(r, this.o.dumpWaitMs ?? 1500));
+    for (let l = 0; l < this.o.levels; l++) await this.send(ext.dumpRequest(m, l, this.o)).catch(() => {});
+    await wait();
+    const missing = Array.from({ length: this.o.levels }, (_, l) => l).filter((l) => !this.dumped.has(l) && l < 16 && m < 16);
+    for (const l of missing) await this.send(std.dumpRequest(m, l)).catch(() => {});
+    if (missing.length) await wait();
+    this.stats.levelsDumped = [...this.dumped].sort((a, b) => a - b);
     this.emit("resynced");
   }
 
@@ -110,8 +122,13 @@ export class Swp08Driver extends EventEmitter {
         this.sock?.write(ACK_FRAME);
         const m = decode(it.data, this.o);
         if (this.o.debugFrames) console.log(`[swp08]    decoded cmd ${it.data[0]}: ${JSON.stringify(m)}`);
-        if (m.kind === "connected" || m.kind === "tally") this.emit("connected", m.xpt as Xpt);
-        else if (m.kind === "dumpWord") this.emit("dump", m.level, m.firstDest, m.srcs);
+        const mine = (mx: number) => { if (mx === (this.o.matrix ?? 0)) return true; this.stats.otherMatrix++; return false; };
+        if (m.kind === "connected" || m.kind === "tally") { if (mine(m.xpt.matrix)) this.emit("connected", m.xpt as Xpt); }
+        else if (m.kind === "dumpWord") {
+          if (!mine(m.matrix)) continue;
+          this.stats.dumpFrames++; this.stats.dumpEntries += m.srcs.length; this.dumped.add(m.level);
+          this.emit("dump", m.level, m.firstDest, m.srcs);
+        } else if (m.kind === "unknown" && !this.stats.unknownCmds.includes(m.cmd)) this.stats.unknownCmds.push(m.cmd);
       }
     }
   }
