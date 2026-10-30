@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { api, token, setToken } from "./api";
 import { SpreadGrid, CellView, GridCol, ck } from "./SpreadGrid";
-import { Col, Entry, planTakes, resolveName, reverseName, parseConfigCell } from "./routing";
+import { Col, Entry, planTakes, resolveName, reverseName, parseConfigCell, resolvePort } from "./routing";
 type State = any;
 
 export function App() {
@@ -62,7 +62,7 @@ function useFlash() {
   return [errors, flash] as const;
 }
 
-type Tab = "grid" | "sources" | "dests" | "size" | "conn";
+type Tab = "grid" | "sources" | "dests" | "virtuals" | "size" | "conn";
 
 function Main() {
   const { state, alerts, setAlerts, conn } = useLiveState();
@@ -123,7 +123,7 @@ function Main() {
       <span>{state.size.dests} dst × {state.size.sources} src · matrix {state.matrix + 1} · {state.levels.length} levels</span>
       {T("grid", "Routing")}
       <span className="hint" style={{ marginLeft: 8 }}>Configuration:</span>
-      {T("sources", `Virtual sources (${state.vsources.length})`)}{T("dests", `Virtual destinations (${state.vdests.length})`)}{T("size", "Router size")}{T("conn", "Router connection")}
+      {T("sources", `Sources (${state.vsources.filter((v: any) => v.kind !== "virtual").length})`)}{T("dests", `Destinations (${state.vdests.length})`)}{T("virtuals", `Virtual Sources (${state.vsources.filter((v: any) => v.kind === "virtual").length})`)}{T("size", "Router size")}{T("conn", "Router connection")}
       <span style={{ flex: 1 }} />
       <label>External change policy <select value={state.policy} onChange={(e) => api("PUT", "/api/policy", { policy: e.target.value })}>
         <option value="flag">flag</option><option value="follow">follow</option><option value="reassert">reassert</option></select></label>
@@ -134,15 +134,15 @@ function Main() {
         <input placeholder="filter destinations" value={destQ} onChange={(e) => setDestQ(e.target.value)} />
         <label className="toggle"><input type="checkbox" checked={presetMode} onChange={(e) => { setPresetMode(e.target.checked); setPresets(new Map()); }} /> Preset mode</label>
         {presetMode && <><button className="primary" disabled={!presets.size} onClick={take}>TAKE {presets.size || ""} (Ctrl+⏎)</button><button disabled={!presets.size} onClick={() => setPresets(new Map())}>Clear presets</button></>}
-        <span className="hint">Type a virtual source name in a cell · Enter routes{presetMode ? " (as preset)" : ""} · Shift+click/arrows selects · Ctrl+V paste · Ctrl+D fill down · “All levels” routes the source on every level both sides map</span>
+        <span className="hint">Type a source or virtual source name in a cell · Enter routes{presetMode ? " (as preset)" : ""} · Shift+click/arrows selects · Ctrl+V paste · Ctrl+D fill down · “All levels” routes the source on every level both sides map</span>
       </>}
-      {(tab === "sources" || tab === "dests") && <CfgToolbar kind={tab} state={state} setMsg={setMsg} />}
+      {(tab === "sources" || tab === "dests" || tab === "virtuals") && <CfgToolbar kind={tab} state={state} setMsg={setMsg} />}
       <span className={`msg ${msg.error ? "error" : ""}`} data-testid="msg">{msg.text}</span>
     </div>
     <main>
       <div className="grid">{tab === "grid"
         ? (state.vdests.length ? <RoutingGrid state={state} destQ={destQ} onEntries={onEntries} errors={errors} presets={presetView} />
-          : <div className="cfg-note" style={{ padding: 20 }}>No virtual destinations yet. Build them under <b>Configuration → Virtual destinations</b> (or import a CSV / generate 1:1).</div>)
+          : <div className="cfg-note" style={{ padding: 20 }}>No destinations yet. Build them under <b>Configuration → Destinations</b> (or import a CSV / generate 1:1).</div>)
         : tab === "size" ? <SizePage state={state} setMsg={setMsg} />
         : tab === "conn" ? <ConnPage state={state} setMsg={setMsg} />
         : <CfgGrid key={tab} kind={tab} state={state} setMsg={setMsg} errors={errors} flash={flash} />}</div>
@@ -152,6 +152,7 @@ function Main() {
 }
 
 const vsName = (s: State, id: number) => s.vsources.find((v: any) => v.id === id)?.name;
+const vsKind = (s: State, id: number): "src" | "vs" => s.vsources.find((v: any) => v.id === id)?.kind === "virtual" ? "vs" : "src";
 const vdName = (s: State, id: number) => s.vdests.find((v: any) => v.id === id)?.name ?? `VD ${id}`;
 
 function RoutingGrid({ state, destQ, onEntries, errors, presets }: any) {
@@ -166,7 +167,7 @@ function RoutingGrid({ state, destQ, onEntries, errors, presets }: any) {
       const vs = subs.find((x: any) => x !== undefined);
       if (vs !== undefined) {
         const full = subs.every((x: any) => x === vs);
-        return { text: (vsName(state, vs) ?? "") + (full ? "" : " (partial)"), value: vsName(state, vs) ?? "", title: full ? `every mapped level follows ${vsName(state, vs)}` : "some levels follow a virtual source", lock, muted: !full };
+        return { text: (vsName(state, vs) ?? "") + (full ? "" : " (partial)"), value: vsName(state, vs) ?? "", title: full ? `every mapped level follows ${vsName(state, vs)}` : "some levels follow a source", lock, muted: !full };
       }
       const names = new Set(lv.map((l) => reverseName(state, l, state.tally[l][vd.levels[l]]).name));
       return { text: names.size === 1 ? [...names][0] : lv.length ? "(mixed)" : "", muted: names.size !== 1, lock };
@@ -180,8 +181,8 @@ function RoutingGrid({ state, destQ, onEntries, errors, presets }: any) {
     const shown = sub !== undefined ? vsName(state, sub) : rn.unmapped ? undefined : rn.name;
     return {
       text: sub !== undefined ? port : rn.unmapped ? port : rn.name, port: sub === undefined && !rn.unmapped && src >= 0 ? port : undefined,
-      value: shown ?? "", sub: sub !== undefined ? shown : undefined, unmapped: rn.unmapped && sub === undefined, diverged, pending, lock,
-      title: [`${vd.name} ${state.levels[col as number]} (dest ${d + 1}): ${rn.unmapped ? `source ${src + 1} — no virtual source mapped` : `${rn.name} (source ${port})`}`, sub !== undefined && `subscribed to ${vsName(state, sub)}`, diverged && "DIVERGED (external change)", pending && "pending confirmation", lock && `${lock}ed by ${state.locks[id].owner}`].filter(Boolean).join(" · "),
+      value: shown ?? "", sub: sub !== undefined ? shown : undefined, subKind: sub !== undefined ? vsKind(state, sub) : undefined, unmapped: rn.unmapped && sub === undefined, diverged, pending, lock,
+      title: [`${vd.name} ${state.levels[col as number]} (dest ${d + 1}): ${rn.unmapped ? `Ultrix source ${src + 1} — no source mapped` : `${rn.name} (source ${port})`}`, sub !== undefined && `subscribed to ${vsKind(state, sub) === "vs" ? "virtual source" : "source"} ${vsName(state, sub)}`, diverged && "DIVERGED (external change)", pending && "pending confirmation", lock && `${lock}ed by ${state.locks[id].owner}`].filter(Boolean).join(" · "),
     };
   }, [state]);
   return <SpreadGrid testId="routing-grid" rows={rows} rowHeader="Destination" cols={cols} names={state} errors={errors} presets={presets}
@@ -199,47 +200,48 @@ function download(name: string, text: string) {
 function CfgToolbar({ kind, state, setMsg }: any) {
   const [replace, setReplace] = useState(false);
   const file = useRef<HTMLInputElement>(null);
-  const label = kind === "sources" ? "virtual sources" : "virtual destinations";
+  const label = kind === "sources" ? "sources" : kind === "dests" ? "destinations" : "virtual sources";
   const report = (r: any) => setMsg({ text: `${label}: ${r.created} created, ${r.updated} updated${r.removed ? `, ${r.removed} removed` : ""}${r.held?.length ? `, ${r.held.length} held` : ""}${r.failures?.length ? ` · ${r.failures.join("; ")}` : ""}`, error: !!r.failures?.length });
   return <>
-    <button data-testid="cfg-export" onClick={async () => { try { const r = await fetch(`/api/config/${kind}/csv`, { headers: { authorization: `Bearer ${token}` } }); download(`surge-virtual-${kind}.csv`, await r.text()); } catch (e: any) { setMsg({ text: e.message, error: true }); } }}>Export CSV</button>
+    <button data-testid="cfg-export" onClick={async () => { try { const r = await fetch(`/api/config/${kind}/csv`, { headers: { authorization: `Bearer ${token}` } }); download(`surge-${kind}.csv`, await r.text()); } catch (e: any) { setMsg({ text: e.message, error: true }); } }}>Export CSV</button>
     <button onClick={() => file.current?.click()}>Import CSV…</button>
     <input ref={file} type="file" accept=".csv,.tsv,.txt,text/csv" data-testid="cfg-import" style={{ display: "none" }} onChange={async (e) => {
       const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
       try { report(await api("POST", `/api/config/${kind}/import`, { csv: await f.text(), replace })); } catch (x: any) { setMsg({ text: `Import rejected, nothing changed — ${x.message}`, error: true }); }
     }} />
     <label className="toggle" title="remove entries not in the file"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> replace all</label>
-    <button title={`create ${kind === "sources" ? "SRC nnn → source n" : "DST nnn → destination n"} on every level for the whole router size`} onClick={async () => {
+    {kind !== "virtuals" && <button title={`create ${kind === "sources" ? "SRC nnn → source n" : "DST nnn → destination n"} on every level for the whole router size`} onClick={async () => {
       if (!confirm(`Create 1:1 ${label} for all ${kind === "sources" ? state.size.sources : state.size.dests} ports? Existing names are kept.`)) return;
       try { report(await api("POST", `/api/config/${kind}/generate`, {})); } catch (x: any) { setMsg({ text: x.message, error: true }); }
-    }}>Generate 1:1</button>
-    <span className="hint">Spreadsheet: type in a cell, paste a block from Excel (name + V…A16 columns), Ctrl+D fill down · blank rows at the bottom create new entries · {kind === "sources" ? "levels take a physical source number or another virtual source's name" : "levels take a physical destination number"} · numbers are 1-based</span>
+    }}>Generate 1:1</button>}
+    <span className="hint">Spreadsheet: type in a cell, paste a block from Excel (name + V…A16 columns), Ctrl+D fill down · blank rows at the bottom create new entries · {kind === "sources" ? "levels take the Ultrix source number (1-based)" : kind === "dests" ? "levels take the Ultrix destination number (1-based)" : "levels take a source or virtual source name (type-ahead) · NAME.A1 takes another level of it · blank V/A… = not provided"}</span>
   </>;
 }
 
 const BLANK_ROWS = 20;
 
 function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
-  const list: any[] = kind === "sources" ? state.vsources : state.vdests;
+  const list: any[] = kind === "dests" ? state.vdests : state.vsources.filter((v: any) => (v.kind === "virtual") === (kind === "virtuals"));
+  const isSrc = kind !== "dests";
   const rows = useMemo(() => [...list.map((v) => ({ key: v.id, label: v.name })), ...Array.from({ length: BLANK_ROWS }, (_, i) => ({ key: -(i + 1), label: "" }))], [list]);
-  const cols = useMemo<GridCol[]>(() => [{ id: "name", header: kind === "sources" ? "Virtual source" : "Virtual destination", pinned: true, width: 170, suggest: false, placeholder: "name…" },
-    ...state.levels.map((n: string, i: number) => ({ id: i, header: n, width: 92, suggest: kind === "sources", placeholder: kind === "sources" ? "number or VS" : "number" }))], [state.levels, kind]);
+  const cols = useMemo<GridCol[]>(() => [{ id: "name", header: kind === "sources" ? "Source" : kind === "dests" ? "Destination" : "Virtual source", pinned: true, width: 170, suggest: false, placeholder: "name…" },
+    ...state.levels.map((n: string, i: number) => ({ id: i, header: n, width: 92, suggest: kind === "virtuals", placeholder: kind === "virtuals" ? "source name" : "Ultrix #" }))], [state.levels, kind]);
   const raw = useCallback((id: number, col: Col): string => {
     const v = list.find((x) => x.id === id); if (!v) return "";
     if (col === "name") return v.name;
     const t = v.levels[col as number]; if (t === undefined) return "";
     if (kind === "dests") return String(t + 1);
-    return t.t === "p" ? String(t.port + 1) : vsName(state, t.id) ?? "";
+    return t.t === "p" ? String(t.port + 1) : (vsName(state, t.id) ?? "") + (t.level !== undefined ? `.${state.levels[t.level]}` : "");
   }, [list, kind, state]);
   const cell = useCallback((id: number, col: Col): CellView => {
     const text = raw(id, col);
-    if (kind === "sources" && typeof col === "number") {
+    if (kind === "virtuals" && typeof col === "number") {
       const t = list.find((x) => x.id === id)?.levels[col];
-      if (t?.t === "v") return { text: "", value: text, sub: text, title: `follows virtual source ${text}` };
+      if (t?.t === "v") { const p = resolvePort(state, id, col); return { text: p === undefined ? "—" : `#${p + 1}`, value: text, sub: text, subKind: vsKind(state, t.id), title: `${state.levels[col]} follows ${text}${p === undefined ? " (nothing on that level)" : ` → Ultrix source ${p + 1}`}` }; }
     }
     return { text, muted: id < 0 };
   }, [raw, kind, list]);
-  const subCount = (id: number) => kind === "sources" ? Object.values(state.subs).filter((v) => v === id).length : 0;
+  const subCount = (id: number) => isSrc ? Object.values(state.subs).filter((v) => v === id).length : 0;
 
   const onEntries = async (entries: Entry[]) => {
     const errs = new Map<string, string>();
@@ -251,7 +253,7 @@ function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
         if (e.dest >= 0) { if (!n) errs.set(ck(e.dest, e.col), "name cannot be empty (use ✕ to delete)"); else if (n !== raw(e.dest, "name")) renames.push([e.dest, n]); continue; }
       } else if (typeof e.col === "number") {
         const r = parseConfigCell(kind, e.text, state, e.dest >= 0 ? e.dest : undefined);
-        if (!r.ok && !(kind === "sources" && pending.has(e.text.trim().toLowerCase()))) { errs.set(ck(e.dest, e.col), r.error); continue; }
+        if (!r.ok && !(kind === "virtuals" && pending.has(e.text.trim().toLowerCase().replace(/\.[a-z]+\d*$/, "")) || kind === "virtuals" && pending.has(e.text.trim().toLowerCase()))) { errs.set(ck(e.dest, e.col), r.error); continue; }
       }
       const cur = touched.get(e.dest) ?? {}; cur[String(e.col)] = e.text.trim(); touched.set(e.dest, cur);
     }
@@ -261,12 +263,12 @@ function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
       if (!name) { if (Object.values(ch).some(Boolean)) Object.keys(ch).forEach((c) => errs.set(ck(id, c === "name" ? "name" : +c), "type a name in this row first")); continue; }
       const levels: Record<number, string> = {};
       state.levels.forEach((_: any, l: number) => { levels[l] = ch[String(l)] ?? raw(id, l); });
-      if (kind === "sources") for (const l in levels) { const v = levels[l]; if (v && !/^\d+$/.test(v)) levels[l] = (parseConfigCell(kind, v, state) as any).value ?? v; }
+      if (kind === "virtuals") for (const l in levels) { const v = levels[l]; if (v && !/^\d+$/.test(v)) levels[l] = (parseConfigCell(kind, v, state) as any).value ?? v; }
       bulk.push({ name, levels });
     }
     if (errs.size) { flash(errs); setMsg({ text: `Nothing changed — ${[...errs.values()][0]}`, error: true }); return; }
     try {
-      for (const [id, n] of renames) await api("PATCH", `/api/${kind === "sources" ? "vsources" : "vdests"}/${id}`, { name: n });
+      for (const [id, n] of renames) await api("PATCH", `/api/${isSrc ? "vsources" : "vdests"}/${id}`, { name: n });
       if (bulk.length) {
         const r = await api("POST", `/api/config/${kind}/bulk`, { rows: bulk });
         setMsg({ text: `${renames.length ? `${renames.length} renamed, ` : ""}${r.created} created, ${r.updated} updated${r.held?.length ? ` · ${r.held.length} held (locked destinations not rerouted)` : ""}${r.failures?.length ? ` · ${r.failures.join("; ")}` : ""}`, error: !!(r.held?.length || r.failures?.length) });
@@ -276,10 +278,10 @@ function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
   return <SpreadGrid testId={`cfg-${kind}`} rows={rows} rowHeader="" hideRowHeader cols={cols} names={state} errors={errors} presets={new Map()}
     excludeSelf={(id) => (id >= 0 ? raw(id, "name") : "")} cell={cell} onEntries={onEntries}
     extraCols={[
-      ...(kind === "sources" ? [{ headerName: "Subs", colId: "subs", pinned: "left" as const, width: 58, valueGetter: (p: any) => (p.data.key < 0 ? "" : subCount(p.data.key)) }] : []),
+      ...(isSrc ? [{ headerName: "Subs", colId: "subs", pinned: "left" as const, width: 58, valueGetter: (p: any) => (p.data.key < 0 ? "" : subCount(p.data.key)) }] : []),
       { headerName: "", colId: "del", pinned: "left", width: 44, cellRenderer: (p: any) => p.data.key < 0 ? null : <button className="lockbtn" title="delete" onClick={() => {
         if (!confirm(`Delete ${raw(p.data.key, "name")}?`)) return;
-        api("DELETE", `/api/${kind === "sources" ? "vsources" : "vdests"}/${p.data.key}`).catch((e) => setMsg({ text: e.message, error: true }));
+        api("DELETE", `/api/${isSrc ? "vsources" : "vdests"}/${p.data.key}`).catch((e) => setMsg({ text: e.message, error: true }));
       }}>✕</button> },
     ]} />;
 }
@@ -344,6 +346,6 @@ function Side({ state, alerts, clear }: any) {
     <h3>Alerts <button style={{ fontSize: 10, padding: "0 6px" }} onClick={clear}>clear</button></h3>
     {alerts.map((a: any, i: number) => <div key={i} className={`alert ${a.severity}`}>{new Date(a.ts).toLocaleTimeString()} {a.message}</div>)}
     <h3>Legend</h3>
-    <div className="legend"><span className="xc sub"><b className="vs">VS</b> virtual source</span><span className="xc unmapped">#n unmapped</span><span className="xc div">diverged</span><span className="xc pend">pending</span><span className="xc preset">preset</span><span className="xc err">invalid</span></div>
+    <div className="legend"><span className="xc sub srcsub"><b className="src">SRC</b> source</span><span className="xc sub"><b className="vs">VS</b> virtual source</span><span className="xc unmapped">#n unmapped</span><span className="xc div">diverged</span><span className="xc pend">pending</span><span className="xc preset">preset</span><span className="xc err">invalid</span></div>
   </aside>;
 }

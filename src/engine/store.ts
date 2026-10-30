@@ -19,7 +19,11 @@ CREATE TABLE IF NOT EXISTS vlock (vd_id INTEGER PRIMARY KEY, mode TEXT NOT NULL,
 /** SQLite persistence via sql.js (WASM; no native build needed). Writes the DB file debounced. */
 export class Store {
   private timer?: NodeJS.Timeout;
-  private constructor(public db: Database, private file?: string) { db.run(SCHEMA); }
+  private constructor(public db: Database, private file?: string) {
+    db.run(SCHEMA);
+    // v3 columns: logical source vs virtual (combination) source; optional level override on a reference ("MIC3.A1")
+    for (const sql of ["ALTER TABLE virtual_source ADD COLUMN kind TEXT", "ALTER TABLE vsource_level ADD COLUMN from_level INTEGER"]) { try { db.run(sql); } catch { /* already there */ } }
+  }
 
   static async open(file?: string): Promise<Store> {
     const SQL = await initSqlJs();

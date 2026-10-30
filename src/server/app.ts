@@ -57,7 +57,7 @@ export async function buildApp(cfg: AppConfig) {
   app.setErrorHandler((err: any, _req, reply) => { reply.code(err.statusCode ?? 400).send({ error: err.message }); });
 
   const parseTarget = (s: any): Target => {
-    if (s && s.t === "v" && Number.isInteger(s.id)) return { t: "v", id: s.id };
+    if (s && s.t === "v" && Number.isInteger(s.id)) return Number.isInteger(s.level) ? { t: "v", id: s.id, level: s.level } : { t: "v", id: s.id };
     if (s && s.t === "p" && Number.isInteger(s.port)) return { t: "p", port: s.port };
     throw new Error("source must be {t:'p',port} or {t:'v',id}");
   };
@@ -103,7 +103,7 @@ export async function buildApp(cfg: AppConfig) {
     const b = req.body as any; const levels: Record<number, Target> = {};
     if (!String(b.name ?? "").trim()) throw new Error("name required");
     for (const [l, t] of Object.entries(b.levels ?? {})) levels[+l] = parseTarget(t);
-    return engine.createVSource(String(b.name).trim(), levels, user(req));
+    return engine.createVSource(String(b.name).trim(), levels, user(req), b.kind === "virtual" ? "virtual" : b.kind === "source" ? "source" : undefined);
   });
   app.patch("/api/vsources/:id", async (req) => {
     const n = String((req.body as any).name ?? "").trim(); if (!n) throw new Error("name required");
@@ -128,7 +128,7 @@ export async function buildApp(cfg: AppConfig) {
     engine.setVDestLevel(+p.id, +p.level, d === null || d === undefined ? null : Number(d), user(req)); return { ok: true };
   });
   // configuration: router size, CSV, bulk
-  const kind = (req: any): Kind => { const k = (req.params as any).kind; if (k !== "sources" && k !== "dests") throw new Error("kind must be sources|dests"); return k; };
+  const kind = (req: any): Kind => { const k = (req.params as any).kind; if (k !== "sources" && k !== "dests" && k !== "virtuals") throw new Error("kind must be sources|dests|virtuals"); return k; };
   app.get("/api/config/size", async () => ({ ...engine.size, matrix: engine.matrix }));
   app.put("/api/config/size", async (req) => {
     const b = req.body as any; engine.setSize({ sources: +b.sources, dests: +b.dests, matrix: b.matrix === undefined ? undefined : +b.matrix }, user(req));
@@ -138,7 +138,7 @@ export async function buildApp(cfg: AppConfig) {
   app.post("/api/resync", async () => { driver.resync().catch(() => {}); return { ok: true }; });
   app.get("/api/config/:kind/csv", async (req, reply) => {
     const k = kind(req);
-    reply.header("content-type", "text/csv; charset=utf-8").header("content-disposition", `attachment; filename="surge-virtual-${k}.csv"`);
+    reply.header("content-type", "text/csv; charset=utf-8").header("content-disposition", `attachment; filename="surge-${k}.csv"`);
     return toCsv(engine, k);
   });
   app.post("/api/config/:kind/import", async (req, reply) => {
@@ -151,7 +151,8 @@ export async function buildApp(cfg: AppConfig) {
   });
   /** Create 1:1 virtual entries (e.g. "SRC 001" → source 1 on every level) for physical ports not already used. */
   app.post("/api/config/:kind/generate", async (req) => {
-    const k = kind(req), b = (req.body ?? {}) as any; const n = Math.min(+(b.count ?? (k === "dests" ? engine.size.dests : engine.size.sources)), k === "dests" ? engine.size.dests : engine.size.sources);
+    const k = kind(req), b = (req.body ?? {}) as any; if (k === "virtuals") throw new Error("generate 1:1 applies to sources and destinations");
+    const n = Math.min(+(b.count ?? (k === "dests" ? engine.size.dests : engine.size.sources)), k === "dests" ? engine.size.dests : engine.size.sources);
     const prefix = String(b.prefix ?? (k === "dests" ? "DST" : "SRC")); const pad = String(n).length < 3 ? 3 : String(n).length;
     const rows = []; const have = new Set([...(k === "dests" ? engine.vdests : engine.vsources).values()].map((v) => v.name.toLowerCase()));
     for (let i = 0; i < n; i++) { const name = `${prefix} ${String(i + 1).padStart(pad, "0")}`; if (!have.has(name.toLowerCase())) rows.push({ name, levels: Object.fromEntries(engine.levels.map((_, l) => [l, String(i + 1)])) }); }

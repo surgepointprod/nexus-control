@@ -1,7 +1,7 @@
 # Surge Router — MVP
 
 Magnum-style control system for a Ross Ultrix over SW-P-08. This repo covers design-doc milestone M1 and the core of M2:
-SW-P-08 TCP driver, Ultrix simulator, routing engine (virtual sources, subscriptions, locks), REST + WebSocket API and an Excel-like React grid.
+SW-P-08 TCP driver, Ultrix simulator, routing engine (sources, virtual sources, subscriptions, locks), REST + WebSocket API and an Excel-like React grid.
 
 ## Run it
 
@@ -54,36 +54,45 @@ npm run e2e:ui      # headless Chromium: routing grid (skipped levels, unmapped 
 npm run screenshot  # headless Chromium → docs/screenshot-*.png
 ```
 
-## Virtual model (v0.3)
+## Sources, destinations and virtual sources (v0.4)
 
-Everything the operator sees is **virtual**. You build the virtual sources and destinations on the **Configuration** pages. Each one has a name and maps each level (V, A1–A16) to a physical Ultrix source or destination number. Nothing is taken from discovery except the current crosspoints (tally).
+Everything the operator routes is by **name**. There are three configuration lists:
+
+- **Sources**: logical sources. Each one is a name plus the Ultrix source number for each level (V, A1–A16), e.g. `CAM1 = 21 on V, 21 on A1`.
+- **Destinations**: the same for Ultrix destinations, e.g. `MON 1 = 5 on V and A1`.
+- **Virtual Sources**: combination sources built from other sources **by name**, with no Ultrix numbers. Each level names a source (or another virtual source), and that source's same level is used: `PGM: V = CAM1, A1 = MIC3`. Write `NAME.LEVEL` to take a different level, e.g. `A2 = MIC3.A1`.
+
+Names are unique across Sources and Virtual Sources. Nothing is taken from discovery except the current crosspoints (tally).
 
 ### Routing grid
 
 ![grid](docs/screenshot-grid.png)
 
-- **Rows are virtual destinations, columns are levels**: `All levels`, `V`, `A1` … `A16`. Each cell shows the virtual source currently on that level, with the physical port in grey. Hatched cells are levels that the virtual destination has no physical destination for.
-- **To route, type a virtual source name.** Type-ahead lists only virtual sources. Matching ignores case and spaces. Physical numbers are not accepted here; map them on the Configuration page.
-- A take maps every level through **both** mappings: VS level → physical source, VD level → physical destination. Any level missing on either side is skipped and reported (e.g. `skipped: DST 005 has no A2 destination`). When *nothing* can be routed, the take is rejected with the reason.
-- **Tally maps back to names.** The physical source on a level is shown as the virtual source that maps it directly, or failing that, one that follows such a source. If no virtual source covers it, the cell shows `#n` in orange marked **unmapped**.
-- **VS→VS follow still works.** A level of a virtual source can point at another virtual source (e.g. `PGM.V → CAM1`). Repointing CAM1 re-routes every subscribed destination.
+- **Rows are destinations, columns are levels**: `All levels`, `V`, `A1` … `A16`. Hatched cells are levels the destination doesn't have.
+- **To route, type a source or virtual source name.** Type-ahead tags each match `SRC` (green) or `VS` (blue). Matching ignores case and spaces. Ultrix numbers are not accepted here; map them under Sources.
+- A take maps every level through both sides. Any level missing on either side is skipped and reported (e.g. `skipped: DST 005 has no A2 destination`). When *nothing* can be routed, the take is rejected with the reason.
+- **Tally shows names.** A level subscribed to a virtual source shows the virtual source's name (blue). Otherwise it shows the logical source mapped to that Ultrix number (green when subscribed by name). A number with no source shows `#n` in orange, marked **unmapped**.
+- **Repointing reroutes.** Change a source's number, or which source a virtual source uses on a level, and every destination subscribed to it, directly or through nested virtual sources, is rerouted.
 - Preset mode with TAKE / Ctrl+Enter, Shift-select, Ctrl+D fill down, Ctrl+C / Ctrl+V (TSV from Excel), the diverged / pending / lock indicators, and "nothing routes if any entry is invalid" all work as before.
 
-### Configuration: virtual sources / virtual destinations
+### Configuration: Sources / Destinations / Virtual Sources
 
-![virtual sources](docs/screenshot-vsources.png)
-![virtual destinations](docs/screenshot-vdests.png)
+![sources](docs/screenshot-sources.png)
+![destinations](docs/screenshot-dests.png)
+![virtual sources](docs/screenshot-virtuals.png)
 
-- Spreadsheet grid with columns `name, V, A1…A16`. Type in any cell, paste a block from Excel (including the name column), or use Ctrl+D. **Blank rows at the bottom create new entries**, and editing the name cell renames. ✕ deletes.
-- Source level cells take a 1-based physical source number **or another virtual source's name** (follow). Destination level cells take a 1-based physical destination number. Clear a cell to unmap that level. Invalid values are flagged and nothing in that batch is saved.
-- **Export CSV / Import CSV** on the toolbar. Import merges by name unless "replace all" is ticked. Format:
+- Spreadsheet grid with columns `name, V, A1…A16`. Type in any cell, paste a block from Excel (including the name column), or use Ctrl+D. **Blank rows at the bottom create new entries**, and editing the name cell renames. ✕ deletes. A source can't be deleted while virtual sources use it or destinations are subscribed.
+- Sources and Destinations level cells take a 1-based Ultrix number. Virtual Sources level cells take a source name with type-ahead, optionally `NAME.LEVEL`, and show the Ultrix number it resolves to in grey. Cycles are rejected. Clear a cell to unmap that level. Invalid values are flagged and nothing in that batch is saved.
+- **Export CSV / Import CSV** on each toolbar. Import merges by name unless "replace all" is ticked. Format:
   ```csv
-  name,V,A1,A2,...,A16
+  name,V,A1,A2,...,A16        (Sources)
   CAM1,21,21,22
-  PGM,CAM1,CAM1,CAM1
+  MIC3,,31,32
+  name,V,A1,A2,...,A16        (Virtual Sources)
+  PGM,CAM1,MIC3,MIC3.A1
   ```
-  Numbers are 1-based. VS references are by name and may refer to rows further down the file. Comma, semicolon and tab separators are all accepted (Excel in many locales saves `;`).
-- **Generate 1:1** creates `SRC 001…` / `DST 001…` entries, each mapping port *n* on every level, for any names that don't exist yet. It is a quick starting point.
+  Numbers are 1-based. Names may refer to rows further down the file. Comma, semicolon and tab separators are all accepted (Excel in many locales saves `;`).
+- **Generate 1:1** (Sources and Destinations) creates `SRC 001…` / `DST 001…` entries, each mapping number *n* on every level, for any names that don't exist yet.
 
 ### Configuration: router size
 
@@ -92,6 +101,8 @@ Everything the operator sees is **virtual**. You build the virtual sources and d
 The matrix size (sources × destinations, plus the SW-P-08 matrix number) is **configured here, not discovered**: SW-P-08 has no "how big are you" query. Saving re-reads the tally. The page also shows driver stats: the levels that answered the dump, the dump mode used, unknown commands, and a count of **tally entries outside the configured size**. A non-zero count means the size is set too small.
 
 ### Migration
+
+**v0.3 → v0.4:** old "virtual sources" whose levels are all Ultrix numbers become **Sources**. Ones that reference other virtual sources become **Virtual Sources**. In a mixed one, each Ultrix-number level is pointed at the Source that already has that number on that level, or at a new Source named `<name> <level>`. Ids, subscriptions and locks are kept.
 
 An existing v1 database is migrated on start. Every physical destination that appears in subscriptions, locks or presets gets a `DST nnn` virtual destination mapping it on all levels. Physical sources that were taken directly get `SRC nnn` virtual sources. Subscriptions and locks carry across, and existing virtual sources keep their ids.
 
@@ -125,7 +136,7 @@ The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, s
 
 ## Engine rules (as in design v0.2)
 
-- Virtual sources map each level to a physical source or another virtual source on the same level. Chains are at most 8 deep, and a DFS on every edit rejects cycles.
+- Sources map each level to an Ultrix number. Virtual Sources map each level to another source, on the same level or an override level. Chains are at most 8 deep, and a DFS on every edit rejects cycles.
 - Taking a **virtual** source subscribes the taken levels. Taking a **physical** source breaks the subscription on the taken levels only (answer 5).
 - A repoint reroutes every subscribed destination, including through nested virtual sources, and sends only the crosspoints that change. Locked or protected destinations are skipped and reported as `held`.
 - Routes go pending → confirmed when the matching Connected arrives. If none arrives within 2 s, an alert is raised.

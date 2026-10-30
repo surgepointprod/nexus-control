@@ -1,12 +1,16 @@
 import { EventEmitter } from "node:events";
 import { Store } from "./store.js";
 
-export type Target = { t: "p"; port: number } | { t: "v"; id: number };
-export interface VSource { id: number; name: string; levels: Record<number, Target> }
+/** p = a physical Ultrix source number (logical Sources); v = another source by id, optionally taking a different level of it. */
+export type Target = { t: "p"; port: number } | { t: "v"; id: number; level?: number };
+/** kind "source": a logical source — name + per-level Ultrix source ID. kind "virtual": a combination source whose levels
+ *  reference other sources/virtual sources by name (e.g. V = CAM1, A1 = MIC3). Both share one id/name space. */
+export type SourceKind = "source" | "virtual";
+export interface VSource { id: number; name: string; kind: SourceKind; levels: Record<number, Target> }
 export interface VDest { id: number; name: string; levels: Record<number, number> }
 export interface Lock { mode: "lock" | "protect"; owner: string }
 export interface VTakeResult { routed: { level: number; dest: number; src: number }[]; held: { level: number; reason: string }[]; skipped: { level: number; reason: string }[] }
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export type Policy = "flag" | "follow" | "reassert";
 export interface RouterPort { connectXpt(level: number, dest: number, src: number): Promise<void>; interrogate?(level: number, dest: number): Promise<void> }
 export interface TakeResult { routed: { level: number; src: number }[]; held: { level: number; reason: string }[]; unresolved: number[] }
@@ -45,18 +49,25 @@ export class Engine extends EventEmitter {
   }
 
   // ---------- persistence ----------
-  private load() {
-    for (const r of this.store.all("SELECT id, name FROM virtual_source")) {
-      this.vsources.set(r.id, { id: r.id, name: r.name, levels: {} }); this.nextVs = Math.max(this.nextVs, r.id + 1);
+  private loadSources() {
+    this.vsources.clear();
+    for (const r of this.store.all("SELECT id, name, kind FROM virtual_source")) {
+      this.vsources.set(r.id, { id: r.id, name: r.name, kind: r.kind === "virtual" ? "virtual" : "source", levels: {} }); this.nextVs = Math.max(this.nextVs, r.id + 1);
     }
     for (const r of this.store.all("SELECT * FROM vsource_level")) {
-      const v = this.vsources.get(r.vs_id); if (v) v.levels[r.level] = r.kind === "v" ? { t: "v", id: r.ref } : { t: "p", port: r.ref };
+      const v = this.vsources.get(r.vs_id); if (!v) continue;
+      v.levels[r.level] = r.kind === "v" ? (r.from_level === null || r.from_level === undefined ? { t: "v", id: r.ref } : { t: "v", id: r.ref, level: r.from_level }) : { t: "p", port: r.ref };
     }
+  }
+  private load() {
+    this.loadSources();
     for (const r of this.store.all("SELECT * FROM subscription")) { this.subs.set(key(r.dest, r.level), r.vs_id); if (r.status === "diverged") this.diverged.add(key(r.dest, r.level)); }
     const setting = (k: string) => this.store.all("SELECT value FROM setting WHERE key=?", [k])[0]?.value as string | undefined;
     const p = setting("policy"); if (p) this.policy = p as Policy;
     const sz = setting("size"); if (sz) { const j = JSON.parse(sz); this.resize(j.sources, j.dests); this.matrix = j.matrix ?? 0; }
-    if (!setting("schema_version")) this.migrateV1();
+    const ver = Number(setting("schema_version") ?? 0);
+    if (!ver) this.migrateV1();
+    if (ver < 3) this.migrateV3();
     for (const r of this.store.all("SELECT id, name FROM virtual_dest")) { this.vdests.set(r.id, { id: r.id, name: r.name, levels: {} }); this.nextVd = Math.max(this.nextVd, r.id + 1); }
     for (const r of this.store.all("SELECT * FROM vdest_level")) { const v = this.vdests.get(r.vd_id); if (v) v.levels[r.level] = r.dest; }
     for (const r of this.store.all("SELECT * FROM vlock")) this.locks.set(r.vd_id, { mode: r.mode, owner: r.owner });
@@ -77,8 +88,8 @@ export class Engine extends EventEmitter {
         let vs = Math.max(0, ...this.store.all("SELECT id FROM virtual_source").map((r) => r.id)) + 1;
         for (let s = 0; s < this.size.sources; s++) {
           const name = `SRC ${pad(s)}`; if (taken.has(name.toLowerCase())) continue;
-          this.store.db.run("INSERT INTO virtual_source VALUES (?,?)", [vs, name]);
-          for (let l = 0; l < this.size.levels; l++) this.store.db.run("INSERT INTO vsource_level VALUES (?,?,?,?)", [vs, l, "p", s]);
+          this.store.db.run("INSERT INTO virtual_source (id, name, kind) VALUES (?,?,?)", [vs, name, "source"]);
+          for (let l = 0; l < this.size.levels; l++) this.store.db.run("INSERT INTO vsource_level (vs_id, level, kind, ref) VALUES (?,?,?,?)", [vs, l, "p", s]);
           vs++;
         }
         for (let d = 0; d < this.size.dests; d++) {
@@ -91,9 +102,38 @@ export class Engine extends EventEmitter {
       this.store.db.run("INSERT OR REPLACE INTO setting VALUES ('schema_version', ?)", [String(SCHEMA_VERSION)]);
       this.store.db.run("INSERT OR REPLACE INTO setting VALUES ('size', ?)", [JSON.stringify({ sources: this.size.sources, dests: this.size.dests, matrix: this.matrix })]);
     });
-    if (had) { this.vsources.clear(); for (const r of this.store.all("SELECT id, name FROM virtual_source")) { this.vsources.set(r.id, { id: r.id, name: r.name, levels: {} }); this.nextVs = Math.max(this.nextVs, r.id + 1); }
-      for (const r of this.store.all("SELECT * FROM vsource_level")) { const v = this.vsources.get(r.vs_id); if (v) v.levels[r.level] = r.kind === "v" ? { t: "v", id: r.ref } : { t: "p", port: r.ref }; } }
+    if (had) this.loadSources();
     this.log("system", "migrate.v2", { migrated: had });
+  }
+
+  /**
+   * v2 → v3: split "virtual sources" into logical Sources (every level an Ultrix number) and Virtual Sources (levels
+   * reference other sources). A mixed one becomes a Virtual Source; each of its Ultrix-number levels is re-pointed at the
+   * logical source that already has that number on that level, or at a new logical source "<name> <level>".
+   */
+  private migrateV3() {
+    const all = [...this.vsources.values()];
+    const kindOf = (v: VSource): SourceKind => Object.values(v.levels).some((t) => t.t === "v") ? "virtual" : "source";
+    this.store.tx(() => {
+      for (const v of all) { v.kind = kindOf(v); this.store.db.run("UPDATE virtual_source SET kind=? WHERE id=?", [v.kind, v.id]); }
+      for (const v of all) {
+        if (v.kind !== "virtual") continue;
+        for (const [ls, t] of Object.entries(v.levels)) {
+          if (t.t !== "p") continue; const l = +ls;
+          let src = all.find((x) => x.kind === "source" && x.levels[l]?.t === "p" && (x.levels[l] as any).port === t.port);
+          if (!src) {
+            let name = `${v.name} ${this.levels[l]}`; while (all.some((x) => x.name.toLowerCase() === name.toLowerCase())) name += "'";
+            src = { id: this.nextVs++, name, kind: "source", levels: { [l]: t } }; all.push(src); this.vsources.set(src.id, src);
+            this.store.db.run("INSERT INTO virtual_source (id, name, kind) VALUES (?,?,?)", [src.id, name, "source"]);
+            this.store.db.run("INSERT OR REPLACE INTO vsource_level (vs_id, level, kind, ref, from_level) VALUES (?,?,?,?,NULL)", [src.id, l, "p", t.port]);
+          }
+          v.levels[l] = { t: "v", id: src.id };
+          this.store.db.run("INSERT OR REPLACE INTO vsource_level (vs_id, level, kind, ref, from_level) VALUES (?,?,?,?,NULL)", [v.id, l, "v", src.id]);
+        }
+      }
+      this.store.db.run("INSERT OR REPLACE INTO setting VALUES ('schema_version', ?)", [String(SCHEMA_VERSION)]);
+    });
+    this.log("system", "migrate.v3", { sources: all.filter((v) => v.kind === "source").length, virtual: all.filter((v) => v.kind === "virtual").length });
   }
 
   // ---------- router size (configured, not discovered) ----------
@@ -135,41 +175,49 @@ export class Engine extends EventEmitter {
     if (depth > MAX_DEPTH) return null;
     const t = this.vsources.get(vsId)?.levels[level];
     if (!t) return null;
-    return t.t === "p" ? t.port : this.resolve(t.id, level, depth + 1);
+    return t.t === "p" ? t.port : this.resolve(t.id, t.level ?? level, depth + 1);
   }
   /** Would mapping vsId.level -> target create a cycle or exceed max depth? */
   checkMapping(vsId: number, level: number, target: Target): string | null {
-    if (target.t === "p") return target.port >= 0 && target.port < this.size.sources ? null : "source out of range";
-    if (!this.vsources.has(target.id)) return "unknown virtual source";
-    let cur: Target | undefined = target, depth = 1;
-    const seen = new Set([vsId]);
+    const kind = this.vsources.get(vsId)?.kind;
+    if (target.t === "p") {
+      if (kind === "virtual") return "a virtual source's levels reference a source name, not an Ultrix number";
+      return target.port >= 0 && target.port < this.size.sources ? null : "source out of range";
+    }
+    if (kind === "source") return "a source's levels are Ultrix source numbers (build combinations under Virtual Sources)";
+    if (!this.vsources.has(target.id)) return "unknown source";
+    if (target.level !== undefined && (target.level < 0 || target.level >= this.size.levels)) return "bad level";
+    let cur: Target | undefined = target, lvl = level, depth = 1;
+    const seen = new Set([`${vsId}:${level}`]);
     while (cur && cur.t === "v") {
-      if (seen.has(cur.id)) return `cycle: ${this.vsources.get(cur.id)?.name} already in chain`;
-      seen.add(cur.id);
+      lvl = cur.level ?? lvl;
+      if (cur.id === vsId || seen.has(`${cur.id}:${lvl}`)) return `cycle: ${this.vsources.get(cur.id)?.name} already in chain`;
+      seen.add(`${cur.id}:${lvl}`);
       if (++depth > MAX_DEPTH) return `resolution chain deeper than ${MAX_DEPTH}`;
-      cur = this.vsources.get(cur.id)?.levels[level];
+      cur = this.vsources.get(cur.id)?.levels[lvl];
     }
     return null;
   }
-  /** all virtual sources whose resolution on `level` passes through vsId (including itself) */
-  private dependents(vsId: number, level: number): Set<number> {
-    const out = new Set([vsId]); let grew = true;
+  /** "id:level" of every source level whose resolution passes through vsId's `level` (including itself) */
+  private dependents(vsId: number, level: number): Set<string> {
+    const out = new Set([`${vsId}:${level}`]); let grew = true;
     while (grew) {
       grew = false;
-      for (const v of this.vsources.values()) {
-        const t = v.levels[level];
-        if (t?.t === "v" && out.has(t.id) && !out.has(v.id)) { out.add(v.id); grew = true; }
+      for (const v of this.vsources.values()) for (const [ls, t] of Object.entries(v.levels)) {
+        const k = `${v.id}:${ls}`;
+        if (t.t === "v" && !out.has(k) && out.has(`${t.id}:${t.level ?? +ls}`)) { out.add(k); grew = true; }
       }
     }
     return out;
   }
 
   // ---------- virtual source CRUD ----------
-  createVSource(name: string, levels: Record<number, Target> = {}, actor = "system"): VSource {
-    if ([...this.vsources.values()].some((v) => v.name === name)) throw new Error("name exists");
-    const v: VSource = { id: this.nextVs++, name, levels: {} };
+  createVSource(name: string, levels: Record<number, Target> = {}, actor = "system", kind?: SourceKind): VSource {
+    this.checkName(name, "vs"); name = name.trim();
+    const k: SourceKind = kind ?? (Object.values(levels).some((t) => t.t === "v") ? "virtual" : "source");
+    const v: VSource = { id: this.nextVs++, name, kind: k, levels: {} };
     this.vsources.set(v.id, v);
-    this.store.run("INSERT INTO virtual_source VALUES (?,?)", [v.id, name]);
+    this.store.run("INSERT INTO virtual_source (id, name, kind) VALUES (?,?,?)", [v.id, name, k]);
     for (const [l, t] of Object.entries(levels)) this.repoint(v.id, +l, t, actor);
     this.log(actor, "vsource.create", { id: v.id, name });
     this.emit("change", { type: "vsource", id: v.id });
@@ -177,6 +225,7 @@ export class Engine extends EventEmitter {
   }
   renameVSource(id: number, name: string) {
     const v = this.vsources.get(id); if (!v) throw new Error("unknown vsource");
+    this.checkName(name, "vs", id); name = name.trim();
     v.name = name; this.store.run("UPDATE virtual_source SET name=? WHERE id=?", [name, id]);
     this.emit("change", { type: "vsource", id });
   }
@@ -230,18 +279,18 @@ export class Engine extends EventEmitter {
     if (level < 0 || level >= this.size.levels) throw new Error("bad level");
     if (target) { const err = this.checkMapping(vsId, level, target); if (err) throw new Error(err); }
     if (target) v.levels[level] = target; else delete v.levels[level];
-    if (target) this.store.run("INSERT OR REPLACE INTO vsource_level VALUES (?,?,?,?)", [vsId, level, target.t, target.t === "p" ? target.port : target.id]);
+    if (target) this.store.run("INSERT OR REPLACE INTO vsource_level (vs_id, level, kind, ref, from_level) VALUES (?,?,?,?,?)", [vsId, level, target.t, target.t === "p" ? target.port : target.id, target.t === "v" && target.level !== undefined ? target.level : null]);
     else this.store.run("DELETE FROM vsource_level WHERE vs_id=? AND level=?", [vsId, level]);
     const deps = this.dependents(vsId, level);
     const rerouted: { dest: number; src: number }[] = [], held: { dest: number; reason: string }[] = [];
     for (const [k, sub] of this.subs) {
       const [dest, l] = k.split(":").map(Number);
-      if (l !== level || !deps.has(sub)) continue;
-      const src = this.resolve(sub, level); if (src === null) continue;
-      const h = this.holdReason(dest, actor, level);
+      if (!deps.has(`${sub}:${l}`)) continue; // a level override can make another level depend on this one
+      const src = this.resolve(sub, l); if (src === null) continue;
+      const h = this.holdReason(dest, actor, l);
       if (h) { held.push({ dest, reason: h }); continue; }
-      this.diverged.delete(k); this.saveSub(dest, level);
-      if (this.tally[level][dest] !== src) { this.route(level, dest, src); rerouted.push({ dest, src }); }
+      this.diverged.delete(k); this.saveSub(dest, l);
+      if (this.tally[l][dest] !== src) { this.route(l, dest, src); rerouted.push({ dest, src }); }
     }
     this.log(actor, "vsource.repoint", { vsId, level, target, rerouted: rerouted.length, held });
     this.emit("change", { type: "repoint", vsId, level, rerouted, held });

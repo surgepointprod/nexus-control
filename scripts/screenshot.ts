@@ -10,7 +10,9 @@ try {
   await s.call("POST", "/api/config/dests/generate", { count: 14 });
   const cam = await s.call("POST", "/api/vsources", { name: "CAM1", levels: { 0: { t: "p", port: 20 }, 1: { t: "p", port: 20 }, 2: { t: "p", port: 21 } } });
   const cam2 = await s.call("POST", "/api/vsources", { name: "CAM2", levels: { 0: { t: "p", port: 22 }, 1: { t: "p", port: 23 } } });
-  const pgm = await s.call("POST", "/api/vsources", { name: "PGM", levels: { 0: { t: "v", id: cam.id }, 1: { t: "v", id: cam.id }, 2: { t: "v", id: cam.id } } });
+  const mic = await s.call("POST", "/api/vsources", { name: "MIC3", levels: { 1: { t: "p", port: 30 }, 2: { t: "p", port: 31 } } });
+  const pgm = await s.call("POST", "/api/vsources", { name: "PGM", kind: "virtual", levels: { 0: { t: "v", id: cam.id }, 1: { t: "v", id: mic.id }, 2: { t: "v", id: mic.id, level: 1 } } });
+  await s.call("POST", "/api/vsources", { name: "PGM ISO", kind: "virtual", levels: { 0: { t: "v", id: cam2.id }, 1: { t: "v", id: pgm.id } } });
   await s.call("POST", "/api/vdests", { name: "MON LEFT", levels: { 0: 30, 1: 30 } });
   const st = await s.call("GET", "/api/state");
   const vd = (n: string) => st.vdests.find((v: any) => v.name === n).id;
@@ -38,10 +40,10 @@ try {
   await page.waitForTimeout(500);
   await page.screenshot({ path: "docs/screenshot-grid.png" });
   await page.keyboard.press("Escape"); await page.waitForTimeout(100);
-  for (const [tab, file] of [["sources", "vsources"], ["dests", "vdests"], ["size", "size"], ["conn", "connection"]]) {
+  for (const [tab, file] of [["sources", "sources"], ["dests", "dests"], ["virtuals", "virtuals"], ["size", "size"], ["conn", "connection"]]) {
     await page.click(`[data-testid=tab-${tab}]`); await page.waitForTimeout(500);
     await page.screenshot({ path: `docs/screenshot-${file}.png` });
   }
   await browser.close();
-  console.log("saved docs/screenshot-{grid,vsources,vdests,size,connection}.png");
+  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,size,connection}.png");
 } finally { await s.stop(); }

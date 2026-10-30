@@ -1,10 +1,23 @@
 // CSV import/export for the configuration tables. Format (header required):
 //   name,V,A1,…,A16
-// Source cells: a physical Ultrix source number (1-based), another virtual source's name (that level follows it), or blank.
-// Destination cells: a physical Ultrix destination number (1-based) or blank. Comma, semicolon or tab separated.
-import { Engine, Target } from "./engine.js";
+// Sources (logical): each cell a physical Ultrix source number (1-based) or blank.
+// Virtual sources (combinations): each cell a source / virtual source NAME, optionally NAME.LEVEL (e.g. MIC3.A1) to take a
+//   different level of it; blank = level not provided. Destinations: Ultrix destination number (1-based) or blank.
+// Comma, semicolon or tab separated.
+import { Engine, Target, VSource } from "./engine.js";
 
-export type Kind = "sources" | "dests";
+export type Kind = "sources" | "dests" | "virtuals";
+
+/** "MIC3" / "MIC3.A1" → name + optional level index (only if the suffix is a real level and the full text isn't itself a name). */
+export function splitRef(text: string, levels: string[], isName: (n: string) => boolean): { name: string; level?: number } {
+  const t = text.trim();
+  if (isName(t)) return { name: t };
+  const m = /^(.*)\.([A-Za-z]+\d*)$/.exec(t);
+  if (m) { const l = levels.findIndex((x) => x.toLowerCase() === m[2].toLowerCase()); if (l >= 0) return { name: m[1].trim(), level: l }; }
+  return { name: t };
+}
+export const refText = (e: Engine, t: Target) => t.t === "p" ? String(t.port + 1) : (e.vsources.get(t.id)?.name ?? "") + (t.level !== undefined ? `.${e.levels[t.level]}` : "");
+const poolOf = (e: Engine, kind: Kind) => kind === "dests" ? [...e.vdests.values()] : [...e.vsources.values()].filter((v) => v.kind === (kind === "virtuals" ? "virtual" : "source"));
 
 export function parseCsv(text: string): string[][] {
   const lines = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -29,7 +42,7 @@ export function toCsv(e: Engine, kind: Kind): string {
   const head = ["name", ...e.levels];
   const rows = kind === "dests"
     ? [...e.vdests.values()].map((v) => [v.name, ...e.levels.map((_, l) => (v.levels[l] === undefined ? "" : String(v.levels[l] + 1)))])
-    : [...e.vsources.values()].map((v) => [v.name, ...e.levels.map((_, l) => { const t = v.levels[l]; return !t ? "" : t.t === "p" ? String(t.port + 1) : e.vsources.get(t.id)?.name ?? ""; })]);
+    : (poolOf(e, kind) as VSource[]).map((v) => [v.name, ...e.levels.map((_, l) => { const t = v.levels[l]; return !t ? "" : refText(e, t); })]);
   return [head, ...rows].map((r) => r.map(esc).join(",")).join("\n") + "\n";
 }
 
@@ -40,21 +53,27 @@ export function importRows(e: Engine, kind: Kind, rows: ImportRow[], opts: { rep
   const actor = opts.actor ?? "import", errors: string[] = [];
   const names = new Map<string, number>();
   rows.forEach((r, i) => { const n = r.name.trim().toLowerCase(); if (!n) errors.push(`row ${i + 1}: name required`); else if (names.has(n)) errors.push(`row ${i + 1}: duplicate name "${r.name}"`); else names.set(n, i); });
-  const pool = kind === "dests" ? e.vdests : e.vsources;
-  const existing = new Map([...pool.values()].map((v) => [v.name.toLowerCase(), v.id]));
+  const existing = new Map(poolOf(e, kind).map((v) => [v.name.toLowerCase(), v.id]));
+  // names are unique across Sources and Virtual Sources
+  const allSrc = new Map([...e.vsources.values()].map((v) => [v.name.toLowerCase(), v.id]));
+  if (kind !== "dests") rows.forEach((r, i) => { const n = r.name.trim().toLowerCase(); if (allSrc.has(n) && !existing.has(n)) errors.push(`row ${i + 1}: "${r.name}" is already used by a ${kind === "virtuals" ? "source" : "virtual source"} (names are shared)`); });
+  const known = (n: string) => names.has(n.toLowerCase()) || allSrc.has(n.toLowerCase());
   rows.forEach((r, i) => {
     for (const [l, raw] of Object.entries(r.levels)) {
       const v = raw.trim(); if (!v) continue; const L = e.levels[+l];
-      if (/^\d+$/.test(v)) {
+      if (kind === "virtuals") {
+        const ref = splitRef(v, e.levels, known);
+        if (/^\d+$/.test(v)) errors.push(`row ${i + 1} "${r.name}" ${L}: virtual sources take a source name, not an Ultrix number ("${v}") — map numbers under Sources`);
+        else if (!known(ref.name)) errors.push(`row ${i + 1} "${r.name}" ${L}: unknown source "${ref.name}"`);
+        else if (ref.name.toLowerCase() === r.name.trim().toLowerCase()) errors.push(`row ${i + 1} "${r.name}" ${L}: cannot point at itself`);
+      } else if (/^\d+$/.test(v)) {
         const n = +v, max = kind === "dests" ? e.size.dests : e.size.sources;
         if (n < 1 || n > max) errors.push(`row ${i + 1} "${r.name}" ${L}: ${kind === "dests" ? "destination" : "source"} ${n} out of range (1–${max})`);
-      } else if (kind === "dests") errors.push(`row ${i + 1} "${r.name}" ${L}: "${v}" is not a destination number`);
-      else if (!names.has(v.toLowerCase()) && !existing.has(v.toLowerCase())) errors.push(`row ${i + 1} "${r.name}" ${L}: unknown virtual source "${v}"`);
-      else if (v.toLowerCase() === r.name.trim().toLowerCase()) errors.push(`row ${i + 1} "${r.name}" ${L}: cannot point at itself`);
+      } else errors.push(`row ${i + 1} "${r.name}" ${L}: "${v}" is not ${kind === "dests" ? "a destination" : "an Ultrix source"} number${kind === "sources" ? " (combinations of other sources go under Virtual Sources)" : ""}`);
     }
   });
   if (opts.replace) for (const [n, id] of existing) if (!names.has(n)) {
-    if (kind === "sources") {
+    if (kind !== "dests") {
       const v = e.vsources.get(id)!;
       if ([...e.subs.values()].includes(id)) errors.push(`cannot remove "${v.name}": destinations are subscribed to it`);
     }
@@ -66,7 +85,7 @@ export function importRows(e: Engine, kind: Kind, rows: ImportRow[], opts: { rep
   for (const r of rows) {
     const id = existing.get(r.name.trim().toLowerCase());
     if (id !== undefined) { ids.set(r.name.trim().toLowerCase(), id); updated++; continue; }
-    const v = kind === "dests" ? e.createVDest(r.name, {}, actor) : e.createVSource(r.name.trim(), {}, actor); ids.set(r.name.trim().toLowerCase(), v.id); created++;
+    const v = kind === "dests" ? e.createVDest(r.name, {}, actor) : e.createVSource(r.name.trim(), {}, actor, kind === "virtuals" ? "virtual" : "source"); ids.set(r.name.trim().toLowerCase(), v.id); created++;
   }
   const failures: string[] = [];
   for (const r of rows) {
@@ -77,7 +96,9 @@ export function importRows(e: Engine, kind: Kind, rows: ImportRow[], opts: { rep
       try {
         if (kind === "dests") { const d = v ? +v - 1 : null; if (e.vdests.get(id)!.levels[l] !== (d ?? undefined)) e.setVDestLevel(id, l, d, actor); }
         else {
-          const t: Target | null = !v ? null : /^\d+$/.test(v) ? { t: "p", port: +v - 1 } : { t: "v", id: ids.get(v.toLowerCase()) ?? existing.get(v.toLowerCase())! };
+          let t: Target | null = null;
+          if (v && kind === "sources") t = { t: "p", port: +v - 1 };
+          else if (v) { const ref = splitRef(v, e.levels, known); const rid = ids.get(ref.name.toLowerCase()) ?? allSrc.get(ref.name.toLowerCase())!; t = ref.level === undefined ? { t: "v", id: rid } : { t: "v", id: rid, level: ref.level }; }
           const cur = e.vsources.get(id)!.levels[l];
           if (JSON.stringify(cur ?? null) !== JSON.stringify(t)) { const out = e.repoint(id, l, t, actor); out.held.forEach((h) => held.push(`${h.dest + 1}: ${h.reason}`)); }
         }

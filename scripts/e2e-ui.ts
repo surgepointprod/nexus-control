@@ -139,42 +139,52 @@ try {
   await page.waitForSelector(`${cellSel(VD[2], 0)}.div`);
   ok("external change shows diverged indicator on the subscribed cell");
 
-  // ---- Configuration: virtual sources
+  // ---- Configuration: Sources (logical name → Ultrix source number per level)
   await page.click("[data-testid=tab-sources]");
   const G = "cfg-sources";
   await page.waitForSelector(`[data-testid=${G}] .ag-row[row-id="-1"]`);
   await typeInto(page, cam.id, 0, "34", "Enter", G);
-
   await waitFor(async () => (await s.call("GET", "/api/state")).vsources.find((v: any) => v.id === cam.id).levels[0].port === 33, 3000, "repoint");
-  ok("Virtual sources grid: typing a physical number repoints CAM1.V");
+  ok("Sources grid: typing an Ultrix number repoints CAM1.V");
   await typeInto(page, cam.id, 2, "bogus", "Enter", G);
   await page.waitForSelector(`${cellSel(cam.id, 2, G)}.err`);
-  ok("invalid level value flagged, nothing changed");
+  ok("Sources grid: a name instead of a number is flagged, nothing changed");
   await typeInto(page, -1, "name", "NEW CAM", "Enter", G);
   await waitFor(async () => (await s.call("GET", "/api/state")).vsources.some((v: any) => v.name === "NEW CAM"), 3000, "create");
-  ok("typing a name in a blank row creates a virtual source");
-  // paste a block from Excel into the blank rows: name, V, A1, A2
-  st = await s.call("GET", "/api/state");
-  const blank = -1; // NEW CAM consumed -1? rows are recomputed: first blank is again -1
-  await page.click(cellSel(blank, "name", G)); await page.waitForSelector(`${cellSel(blank, "name", G)}.ag-cell-focus`); await page.waitForTimeout(150);
-  await page.evaluate(() => { const dt = new DataTransfer(); dt.setData("text/plain", "GFX 1\t40\t41\t\nPGM\tCAM1\tCAM1\tGFX 1\n"); document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt })); });
-  await waitFor(async () => (await s.call("GET", "/api/state")).vsources.some((v: any) => v.name === "PGM"), 3000, "paste create");
-  st = await s.call("GET", "/api/state");
-  const pgm = st.vsources.find((v: any) => v.name === "PGM"), gfx = st.vsources.find((v: any) => v.name === "GFX 1");
-  if (pgm.levels[0].t !== "v" || pgm.levels[0].id !== cam.id || pgm.levels[2].id !== gfx.id || gfx.levels[1].port !== 40) throw new Error("paste content " + JSON.stringify(pgm));
-  ok("pasting an Excel block (name + levels) creates GFX 1 and PGM (PGM follows CAM1 / GFX 1)");
-  // CSV import
+  ok("typing a name in a blank row creates a source");
+  await page.click(cellSel(-1, "name", G)); await page.waitForSelector(`${cellSel(-1, "name", G)}.ag-cell-focus`); await page.waitForTimeout(150);
+  await page.evaluate(() => { const dt = new DataTransfer(); dt.setData("text/plain", "GFX 1\t40\t41\t\n"); document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt })); });
+  await waitFor(async () => (await s.call("GET", "/api/state")).vsources.some((v: any) => v.name === "GFX 1"), 3000, "paste create");
+  ok("pasting an Excel block (name + numbers) creates GFX 1");
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "csv-")), "sources.csv");
   fs.writeFileSync(f, "name,V,A1\nMIC 9,9,9\nSRC 001,2,2\n");
   await page.setInputFiles("[data-testid=cfg-import]", f);
   await page.waitForFunction(() => /1 created, 1 updated/.test(document.querySelector("[data-testid=msg]")?.textContent ?? ""));
   ok("CSV import (merge) from the toolbar: 1 created, 1 updated");
+
+  // ---- Configuration: Virtual Sources (combinations of sources by name)
+  await page.click("[data-testid=tab-virtuals]");
+  const VG = "cfg-virtuals";
+  await page.waitForSelector(`[data-testid=${VG}] .ag-row[row-id="-1"]`);
+  await page.click(cellSel(-1, "name", VG)); await page.waitForSelector(`${cellSel(-1, "name", VG)}.ag-cell-focus`); await page.waitForTimeout(150);
+  await page.evaluate(() => { const dt = new DataTransfer(); dt.setData("text/plain", "PGM\tCAM1\tCAM1\tGFX 1.A1\n"); document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt })); });
+  await waitFor(async () => (await s.call("GET", "/api/state")).vsources.some((v: any) => v.name === "PGM"), 3000, "paste virtual");
+  st = await s.call("GET", "/api/state");
+  const pgm = st.vsources.find((v: any) => v.name === "PGM"), gfx = st.vsources.find((v: any) => v.name === "GFX 1");
+  if (pgm.kind !== "virtual" || pgm.levels[0].id !== cam.id || pgm.levels[2].id !== gfx.id || pgm.levels[2].level !== 1) throw new Error("paste content " + JSON.stringify(pgm));
+  ok("Virtual Sources grid: PGM built from source names (V/A1 = CAM1, A2 = GFX 1.A1 level override)");
+  await typeInto(page, pgm.id, 3, "40", "Enter", VG);
+  await page.waitForSelector(`${cellSel(pgm.id, 3, VG)}.err`);
+  ok("Virtual Sources grid: Ultrix numbers rejected (type a source name)");
+  await page.click(cellSel(pgm.id, 4, VG)); await page.keyboard.type("gfx");
+  await page.waitForSelector(".se-list li .k.src", { timeout: 3000 }); await page.keyboard.press("Escape");
+  ok("type-ahead lists logical sources with a SRC badge");
   const [dl] = await Promise.all([page.waitForEvent("download"), page.click("[data-testid=cfg-export]")]);
   const exported = fs.readFileSync(await dl.path(), "utf8");
-  if (!/^name,V,A1/.test(exported) || !/PGM,CAM1,CAM1,GFX 1/.test(exported)) throw new Error("export " + exported.slice(0, 200));
-  ok("CSV export downloads name,V,A1… with VS references by name");
+  if (!/^name,V,A1/.test(exported) || !/PGM,CAM1,CAM1,GFX 1\.A1/.test(exported)) throw new Error("export " + exported.slice(0, 200));
+  ok("Virtual Sources CSV export uses source names (NAME.LEVEL for overrides)");
 
-  // ---- Configuration: virtual destinations
+  // ---- Configuration: destinations
   await page.click("[data-testid=tab-dests]");
   const D = "cfg-dests";
   await page.waitForSelector(`[data-testid=${D}] .ag-row[row-id="${VD[4]}"]`);
@@ -184,7 +194,7 @@ try {
   await waitFor(async () => (await s.call("GET", "/api/state")).vdests.some((v: any) => v.name === "MON LEFT"), 3000, "rename");
   await typeInto(page, VD[3], 1, "CAM1", "Enter", D);
   await page.waitForSelector(`${cellSel(VD[3], 1, D)}.err`);
-  ok("Virtual destinations grid: map A2 → dest 30, rename to MON LEFT; non-numbers rejected");
+  ok("Destinations grid: map A2 → dest 30, rename to MON LEFT; non-numbers rejected");
 
   // ---- Router size
   await page.click("[data-testid=tab-size]");

@@ -45,8 +45,11 @@ try {
   await waitFor(() => s.sim.xpt[0][1] === 20 && s.sim.xpt[0][2] === 20, 3000, "repoint");
   assert(rp.held.length === 1 && s.sim.xpt[0][3] === 270 && s.sim.xpt[1][1] === 271 && s.sim.xpt[0][280] === 20, "repoint CAM1.V reroutes subscribers (diff only), locked virtual dest reported held");
 
-  let err: any; try { await s.call("PUT", `/api/vsources/${cam.id}/levels/0`, { target: { t: "v", id: show.id } }); } catch (e) { err = e; }
-  assert(err && /cycle/.test(err.message), "cycle CAM1→SHOW→CAM1 rejected: " + err?.message);
+  const show2 = await s.call("POST", "/api/vsources", { name: "SHOW2", kind: "virtual", levels: { 0: { t: "v", id: show.id } } });
+  let err: any; try { await s.call("PUT", `/api/vsources/${show.id}/levels/0`, { target: { t: "v", id: show2.id } }); } catch (e) { err = e; }
+  assert(err && /cycle/.test(err.message), "cycle SHOW→SHOW2→SHOW rejected: " + err?.message);
+  let err2: any; try { await s.call("POST", "/api/vsources", { name: "show2", levels: {} }); } catch (e) { err2 = e; }
+  assert(!!err2, "names are unique across sources and virtual sources");
 
   const vt = await s.call("POST", "/api/vsources", { name: "VT", levels: L({ 0: 5 }) });
   await s.call("POST", "/api/take", { vdest: vds[1].id, vsource: vt.id, levels: [0] });
@@ -65,7 +68,8 @@ try {
 
   // CSV round trip
   const csv: string = await s.call("GET", "/api/config/sources/csv");
-  assert(csv.split("\n")[0].startsWith("name,V,A1,A2") && /SHOW,CAM1,CAM1/.test(csv) && /CAM1,21,272,273/.test(csv), "CSV export: 1-based numbers, VS→VS references by name");
+  const vcsv: string = await s.call("GET", "/api/config/virtuals/csv");
+  assert(csv.split("\n")[0].startsWith("name,V,A1,A2") && !/SHOW/.test(csv) && /SHOW,CAM1,CAM1/.test(vcsv) && /CAM1,21,272,273/.test(csv), "CSV export: Sources as 1-based numbers, Virtual Sources as source names");
   let bad: any; try { await s.call("POST", "/api/config/dests/import", { csv: "name,V\nX,9999\n" }); } catch (e) { bad = e; }
   assert(bad?.status === 400 && /out of range/.test(bad.message), "CSV import validates before changing anything");
   const imp = await s.call("POST", "/api/config/dests/import", { csv: "name\tV\tA1\nMON A\t282\t282\nNEW 1\t10\t\n" });
@@ -74,7 +78,7 @@ try {
 
   await s.restart(); await s.login();
   st = await s.call("GET", "/api/state");
-  assert(st.vsources.length === 3 && st.vdests.length === 5 && st.subs["1:0"] === show.id && st.locks[String(vds[2].id)]?.mode === "lock", "virtual config, subscriptions and locks persisted across server restart");
+  assert(st.vsources.length === 4 && st.vsources.find((v: any) => v.name === "SHOW").kind === "virtual" && st.vdests.length === 5 && st.subs["1:0"] === show.id && st.locks[String(vds[2].id)]?.mode === "lock", "virtual config, subscriptions and locks persisted across server restart");
   ws.close();
 } catch (e) { console.error(e); console.log(`\nE2E FAILED after ${pass} checks`); process.exitCode = 1; }
 finally { await s.stop(); }
