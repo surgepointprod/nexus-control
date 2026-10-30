@@ -46,3 +46,16 @@ describe("driver ↔ simulator over TCP", () => {
     expect(tally.get("2:7")).toBe(123); expect(drv.stats.reconnects).toBeGreaterThan(0);
   });
 });
+
+describe("debug frame log", () => {
+  it("records hex TX/RX frames when enabled", async () => {
+    const sim = new UltrixSimulator({ sources: 8, dests: 8, levels: 2 }); const port = await sim.listen(0);
+    const drv = new Swp08Driver({ host: "127.0.0.1", port, levels: 2, debugFrames: true });
+    const orig = console.log; console.log = () => {};
+    try {
+      drv.start(); await waitFor(() => drv.up); await drv.connectXpt(1, 2, 3);
+      await waitFor(() => drv.frameLog.some((f) => f.dir === "RX" && f.hex.includes("84 00 01 00 02 00 03")));
+      expect(drv.frameLog.find((f) => f.dir === "TX" && f.hex.startsWith("10 02 82 00 01 00 02 00 03 07"))).toBeTruthy();
+    } finally { console.log = orig; drv.stop(); await sim.close(); }
+  });
+});

@@ -11,3 +11,25 @@ aside{width:300px;border-left:1px solid #333;padding:8px;overflow:auto;font-size
 .xp{display:block;text-align:center;font-size:14px;cursor:pointer}.xp.on{color:#3ddc84}.xp.preset{background:#b8860b55;outline:1px solid #e6c34a}
 .login{max-width:300px;margin:120px auto;display:flex;flex-direction:column;gap:8px}
 .tag{font-size:10px;padding:1px 5px;border-radius:3px;margin-left:4px}.tag.sub{background:#284d7a}.tag.div{background:#8a5a00}.tag.lock{background:#7a2828}.tag.pend{background:#555}
+.hint{color:#8a8f98;font-size:11px} .msg{margin-left:auto;color:#9fd29f} .msg.error{color:#ff7b6b;font-weight:600}
+.toggle{display:flex;gap:4px;align-items:center}
+.rowhdr{font-weight:600}
+.ag-cell.xc{padding:0 6px;border-right:1px solid #2a2e36 !important;cursor:text}
+.cv{display:flex;align-items:center;gap:4px;width:100%;overflow:hidden;white-space:nowrap}
+.cv .vs{color:#7fb3ff} .cv .phys{color:#8a8f98;font-size:10px} .cv s.phys{text-decoration:line-through}
+.cv .badges{margin-left:auto;display:flex;gap:2px} .cv .badges i{font-style:normal;font-size:10px}
+.b-div{background:#c77d00;color:#000;border-radius:3px;padding:0 4px;font-weight:700}.b-lock{color:#ff8b8b}
+.xc.sub{box-shadow:inset 3px 0 0 #2d6cdf}
+.xc.div{background:#5a3a0055 !important;box-shadow:inset 3px 0 0 #e6a23c}
+.xc.pend{color:#aaa;font-style:italic} .xc.lock{background:#3a1d1d55}
+.xc.muted{color:#666}
+.xc.preset{background:#6b5a0080 !important;outline:1px dashed #e6c34a;outline-offset:-2px} .cv .pre{color:#ffe08a}
+.xc.err{background:#7a1f1f !important;outline:1px solid #ff6b6b;outline-offset:-2px}
+.xc.sel{background:#2d6cdf40 !important}
+.xc.allcol{background:#1b2230}
+.lockbtn{padding:0 6px;font-size:11px}
+.se{position:relative;width:200px} .se input{width:100%;padding:5px;font-size:13px;border:2px solid #2d6cdf;border-radius:0}
+.se-list{position:absolute;left:0;right:0;top:100%;margin:0;padding:0;list-style:none;background:#1d2026;border:1px solid #445;z-index:50;max-height:240px;overflow:auto}
+.se-list li{padding:4px 6px;cursor:pointer;display:flex;gap:6px} .se-list li.hi{background:#2d6cdf}
+.se-list .k{font-size:9px;padding:1px 4px;border-radius:3px;background:#444;min-width:26px;text-align:center}.se-list .k.vs{background:#284d7a}
+.legend{display:flex;flex-wrap:wrap;gap:4px}.legend span{padding:2px 6px;border:1px solid #333}

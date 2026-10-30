@@ -5,7 +5,7 @@ import { decode, ext, Xpt, Opts } from "./messages.js";
 
 export interface DriverOptions extends Opts {
   host: string; port: number; matrix?: number; levels: number;
-  ackTimeoutMs?: number; retries?: number; reconnectMinMs?: number; reconnectMaxMs?: number;
+  ackTimeoutMs?: number; debugFrames?: boolean; frameLogSize?: number; retries?: number; reconnectMinMs?: number; reconnectMaxMs?: number;
 }
 
 /**
@@ -21,6 +21,15 @@ export class Swp08Driver extends EventEmitter {
   private backoff: number;
   private stopped = false;
   up = false;
+  /** ring buffer of raw TX/RX bytes (hex) for protocol verification; filled when debugFrames is on */
+  frameLog: { ts: string; dir: "TX" | "RX"; hex: string; decoded?: string }[] = [];
+  private trace(dir: "TX" | "RX", bytes: Buffer, decoded?: string) {
+    if (!this.o.debugFrames) return;
+    const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+    const e = { ts: new Date().toISOString(), dir, hex, decoded };
+    this.frameLog.push(e); if (this.frameLog.length > (this.o.frameLogSize ?? 1000)) this.frameLog.shift();
+    console.log(`[swp08] ${dir} ${hex}${decoded ? "  ; " + decoded : ""}`);
+  }
   stats = { tx: 0, rx: 0, naks: 0, timeouts: 0, reconnects: 0 };
 
   constructor(private o: DriverOptions) { super(); this.backoff = o.reconnectMinMs ?? 500; }
@@ -76,7 +85,7 @@ export class Swp08Driver extends EventEmitter {
     if (this.inflight || !this.up || !this.queue.length) return;
     const item = (this.inflight = this.queue.shift()!);
     item.tries++; this.stats.tx++;
-    this.sock!.write(item.frame);
+    this.sock!.write(item.frame); this.trace("TX", item.frame);
     this.ackTimer = setTimeout(() => { this.stats.timeouts++; this.retry(); }, this.o.ackTimeoutMs ?? 1000);
   }
 
@@ -91,6 +100,7 @@ export class Swp08Driver extends EventEmitter {
   private flushQueue(e: Error) { for (const q of this.queue) q.reject(e); this.queue = []; this.inflight?.reject(e); this.inflight = undefined; }
 
   private onData(chunk: Buffer) {
+    this.trace("RX", chunk);
     for (const it of this.parser.push(chunk)) {
       if (it.type === "ack") { clearTimeout(this.ackTimer); const i = this.inflight; this.inflight = undefined; i?.resolve(); this.pump(); }
       else if (it.type === "nak") { this.stats.naks++; this.retry(); }
@@ -99,6 +109,7 @@ export class Swp08Driver extends EventEmitter {
         this.stats.rx++;
         this.sock?.write(ACK_FRAME);
         const m = decode(it.data, this.o);
+        if (this.o.debugFrames) console.log(`[swp08]    decoded cmd ${it.data[0]}: ${JSON.stringify(m)}`);
         if (m.kind === "connected" || m.kind === "tally") this.emit("connected", m.xpt as Xpt);
         else if (m.kind === "dumpWord") this.emit("dump", m.level, m.firstDest, m.srcs);
       }

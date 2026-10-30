@@ -10,9 +10,10 @@
     "sim": "tsx src/sim/main.ts",
     "server": "tsx src/server/main.ts",
     "test": "vitest run",
-    "typecheck": "tsc",
+    "typecheck": "tsc && tsc -p web",
     "e2e": "tsx scripts/e2e.ts",
-    "screenshot": "tsx scripts/screenshot.ts"
+    "screenshot": "tsx scripts/screenshot.ts",
+    "e2e:ui": "npm run build:web && tsx scripts/e2e-ui.ts"
   },
   "keywords": [],
   "author": "",

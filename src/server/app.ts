@@ -10,12 +10,12 @@ import { Auth } from "./auth.js";
 
 export interface AppConfig {
   routerHost: string; routerPort: number; sources: number; dests: number; levels: number;
-  dbFile?: string; httpPort: number; user: string; password: string; webDist?: string; matrixModeSwap?: boolean;
+  dbFile?: string; httpPort: number; user: string; password: string; webDist?: string; matrixModeSwap?: boolean; debugFrames?: boolean;
 }
 
 export async function buildApp(cfg: AppConfig) {
   const store = await Store.open(cfg.dbFile);
-  const driver = new Swp08Driver({ host: cfg.routerHost, port: cfg.routerPort, levels: cfg.levels, matrixModeSwap: cfg.matrixModeSwap });
+  const driver = new Swp08Driver({ host: cfg.routerHost, port: cfg.routerPort, levels: cfg.levels, matrixModeSwap: cfg.matrixModeSwap, debugFrames: cfg.debugFrames });
   const engine = new Engine(store, driver, { sources: cfg.sources, dests: cfg.dests, levels: cfg.levels });
   const auth = new Auth(store); auth.ensureUser(cfg.user, cfg.password);
   driver.on("state", (up) => engine.setRouterUp(up));
@@ -53,17 +53,19 @@ export async function buildApp(cfg: AppConfig) {
   });
   app.post("/api/logout", async (req) => { auth.logout(bearer(req.headers.authorization)!); return { ok: true }; });
   app.get("/api/state", async () => ({ ...engine.snapshot(), names, driver: driver.stats }));
+  app.get("/api/debug/frames", async () => ({ enabled: !!cfg.debugFrames, frames: driver.frameLog }));
   app.get("/api/log", async () => engine.recentLog());
   app.post("/api/take", async (req) => {
     const b = req.body as any;
     return engine.take(b.dest, parseTarget(b.source), b.levels, (req as any).user + (b.panel ? `@${b.panel}` : ""));
   });
+  const checkName = (n: string) => { if (names.sources.some((s) => s.toLowerCase() === n.trim().toLowerCase())) throw new Error(`"${n}" is already a physical source name`); if (!n.trim()) throw new Error("name required"); };
   app.post("/api/vsources", async (req) => {
-    const b = req.body as any; const levels: Record<number, Target> = {};
+    const b = req.body as any; checkName(String(b.name ?? "")); const levels: Record<number, Target> = {};
     for (const [l, t] of Object.entries(b.levels ?? {})) levels[+l] = parseTarget(t);
     return engine.createVSource(String(b.name), levels, (req as any).user);
   });
-  app.patch("/api/vsources/:id", async (req) => { engine.renameVSource(+(req.params as any).id, String((req.body as any).name)); return { ok: true }; });
+  app.patch("/api/vsources/:id", async (req) => { checkName(String((req.body as any).name ?? "")); engine.renameVSource(+(req.params as any).id, String((req.body as any).name)); return { ok: true }; });
   app.delete("/api/vsources/:id", async (req) => { engine.deleteVSource(+(req.params as any).id, (req as any).user); return { ok: true }; });
   app.put("/api/vsources/:id/levels/:level", async (req) => {
     const p = req.params as any; const b = req.body as any;
