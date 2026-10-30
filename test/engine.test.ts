@@ -9,7 +9,7 @@ class FakeRouter { sent: [number, number, number][] = []; engine?: Engine; auto 
 let r: FakeRouter, e: Engine, store: Store;
 beforeEach(async () => {
   store = await Store.open(); r = new FakeRouter();
-  e = new Engine(store, r, { sources: 32, dests: 32, levels: 17 }); r.engine = e;
+  e = new Engine(store, r, { sources: 32, dests: 32, levels: 17 }); r.engine = e; e.alertWindowMs = 2;
 });
 const tick = () => new Promise((res) => setTimeout(res, 5));
 
@@ -95,7 +95,7 @@ describe("engine", () => {
     const v = e.createVSource("V", { 0: { t: "p", port: 1 } });
     e.take(4, { t: "v", id: v.id }, [0], "u"); await tick();
     const alerts: any[] = []; e.on("change", (c) => c.type === "alert" && alerts.push(c));
-    e.onConnected(0, 4, 12);
+    e.onConnected(0, 4, 12); await tick();
     expect(e.diverged.has("4:0")).toBe(true); expect(e.subs.get("4:0")).toBe(v.id); expect(alerts).toHaveLength(1);
     e.resolveDivergence(4, 0, "reassert", "u"); await tick();
     expect(e.diverged.has("4:0")).toBe(false); expect(e.tally[0][4]).toBe(1);
@@ -230,5 +230,17 @@ describe("virtual sources × virtual destinations", () => {
     expect(e.tally[1][0]).toBe(11);
     e.repoint(v.id, 1, { t: "v", id: cam.id }, "u"); await tick();
     expect(e.tally[1][0]).toBe(1);
+  });
+
+  it("groups per-level alerts into one per destination per event, with level ranges", async () => {
+    const all = Object.fromEntries(e.levels.map((_, l) => [l, { t: "p" as const, port: 1 }]));
+    const v = e.createVSource("CAM", all); const d = e.createVDest("DST 005", Object.fromEntries(e.levels.map((_, l) => [l, 4])));
+    e.takeV(d.id, v.id, undefined, "u"); await tick();
+    const alerts: any[] = []; e.on("change", (c) => c.type === "alert" && alerts.push(c));
+    e.onDump(0, 4, [9]); for (let l = 0; l < 17; l++) e.onConnected(l, 4, 9); e.onConnected(3, 4, 9);
+    await tick();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ kind: "diverged", dest: "DST 005", levels: e.levels.map((_, l) => l) });
+    expect(alerts[0].message).toMatch(/^DST 005 diverged on 17 levels \(V, A1–A16\)/);
   });
 });

@@ -32,7 +32,6 @@ try {
   await page.fill('input[type="password"]', "surge"); await page.click("button.primary");
   await page.waitForSelector(".ag-row");
   s.sim.externalRoute(1, 3, 20);
-  await page.check(".toggle input");
   await page.click(`.ag-row[row-id="${vd("DST 010")}"] .ag-cell[col-id="0"]`); await page.keyboard.type("S"); await page.waitForSelector(".se input");
   await page.keyboard.type("RC 005", { delay: 10 }); await page.keyboard.press("Enter");
   await page.click(`.ag-row[row-id="${vd("DST 012")}"] .ag-cell[col-id="1"]`); await page.keyboard.type("c"); await page.waitForSelector(".se input");

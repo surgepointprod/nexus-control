@@ -170,7 +170,7 @@ export async function buildApp(cfg: AppConfig) {
   if (cfg.webDist && !fs.existsSync(path.join(cfg.webDist, "index.html"))) {
     // UI not built: say so instead of a bare 404
     app.setNotFoundHandler((req, reply) => (req.url.startsWith("/api/") ? reply.code(404).send({ error: "not found" })
-      : reply.code(503).type("text/html").send(`<h2>Surge Router: web UI not built</h2><p>No <code>${path.resolve(cfg.webDist!)}/index.html</code>. Run <code>npm start</code> (or <code>npm run build:web</code>) inside the surge-router folder.</p>`)));
+      : reply.code(503).type("text/html").send(`<h2>Nexus Control: web UI not built</h2><p>No <code>${path.resolve(cfg.webDist!)}/index.html</code>. Run <code>npm start</code> (or <code>npm run build:web</code>) inside the surge-router folder.</p>`)));
   } else if (cfg.webDist) {
     await app.register(fstatic, { root: path.resolve(cfg.webDist) });
     app.setNotFoundHandler((req, reply) => (req.url.startsWith("/api/") ? reply.code(404).send({ error: "not found" }) : reply.sendFile("index.html")));

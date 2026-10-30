@@ -1,3 +1,4 @@
+import { AlertGrouper } from "./alerts.js";
 import { EventEmitter } from "node:events";
 import { Store } from "./store.js";
 
@@ -389,16 +390,27 @@ export class Engine extends EventEmitter {
     this.emit("change", { type: "sub", dest, level });
   }
 
+  /** name for a physical destination on a level: the Destination that maps it, else "dest N" */
+  private destLabel(dest: number, level: number) {
+    for (const v of this.vdests.values()) if (v.levels[level] === dest) return v.name;
+    return `dest ${dest + 1}`;
+  }
+  private get alerts() {
+    return this._alerts ??= new AlertGrouper((a) => this.emit("change", a), () => this.levels, this.alertWindowMs);
+  }
+  private _alerts?: AlertGrouper;
+  alertWindowMs = 600;
+
   private route(level: number, dest: number, src: number) {
     const k = key(dest, level);
     const prev = this.pending.get(k); if (prev) clearTimeout(prev.timer);
     const timer = setTimeout(() => {
       this.pending.delete(k);
-      this.emit("change", { type: "alert", severity: "error", message: `Route ${this.levels[level]} dest ${dest + 1} ← src ${src + 1} not confirmed in ${this.confirmTimeoutMs} ms` });
+      this.alerts.add("unconfirmed", "error", this.destLabel(dest, level), level, "", (d, r) => `${d}: route not confirmed on ${r} (no reply in ${this.confirmTimeoutMs} ms)`);
     }, this.confirmTimeoutMs);
     timer.unref?.();
     this.pending.set(k, { src, timer });
-    this.router.connectXpt(level, dest, src).catch((e) => this.emit("change", { type: "alert", severity: "error", message: `send failed: ${e.message}` }));
+    this.router.connectXpt(level, dest, src).catch((e) => this.alerts.add("sendfail", "error", this.destLabel(dest, level), level, e.message, (d, r) => `${d}: send failed on ${r} — ${e.message}`));
   }
 
   // ---------- router feedback ----------
@@ -435,7 +447,8 @@ export class Engine extends EventEmitter {
     if (!this.diverged.has(k)) {
       this.diverged.add(k); this.saveSub(dest, level);
       this.log("router", "external.diverged", { dest, level, src, want, why });
-      this.emit("change", { type: "alert", severity: "warn", message: `${this.levels[level]} dest ${dest + 1}: external change to src ${src + 1}, subscription to ${this.vsources.get(vs)?.name} diverged`, dest, level });
+      const name = this.vsources.get(vs)?.name;
+      this.alerts.add("diverged", "warn", this.destLabel(dest, level), level, String(name), (d, r, n) => `${d} diverged on ${n === 1 ? r : `${n} levels (${r})`} — changed outside Nexus Control, was following ${name}`);
     }
   }
 

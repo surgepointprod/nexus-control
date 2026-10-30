@@ -39,3 +39,10 @@ aside{width:300px;border-left:1px solid #333;padding:8px;overflow:auto;font-size
 .cfg-size{display:flex;gap:16px;align-items:end;padding:16px;flex-wrap:wrap} .cfg-size label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:#aaa}
 .cfg-size input{width:90px} .cfg-note{padding:0 16px;color:#999;font-size:12px;max-width:900px;line-height:1.5}
 .srv-down{background:#8a2a2a;color:#fff;padding:8px 14px;font-size:13px}
+
+.toggle.direct-on{color:#ffb84d;font-weight:600}
+.direct-badge{background:#b3261e;color:#fff;font-weight:700;font-size:11px;padding:3px 8px;border-radius:4px;letter-spacing:.3px;animation:dpulse 2s infinite}
+@keyframes dpulse{50%{opacity:.7}}
+.alert .count{margin-left:6px;background:#555;border-radius:8px;padding:0 6px;font-size:10px}
+.alert details{font-size:10px;color:#aaa}.alert summary{cursor:pointer}
+.credit{font-size:11px;color:#888;margin:4px 0 8px}.credit a{color:#9cf}footer.credit{text-align:center;padding:6px}

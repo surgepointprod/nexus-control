@@ -1,4 +1,6 @@
-# Surge Router — MVP
+# Nexus Control
+
+**Nexus Control by [Surge Point Productions](https://www.surgepointproductions.com)** — formerly "Surge Router".
 
 Magnum-style control system for a Ross Ultrix over SW-P-08. This repo covers design-doc milestone M1 and the core of M2:
 SW-P-08 TCP driver, Ultrix simulator, routing engine (sources, virtual sources, subscriptions, locks), REST + WebSocket API and an Excel-like React grid.
@@ -106,12 +108,20 @@ The matrix size (sources × destinations, plus the SW-P-08 matrix number) is **c
 
 An existing v1 database is migrated on start. Every physical destination that appears in subscriptions, locks or presets gets a `DST nnn` virtual destination mapping it on all levels. Physical sources that were taken directly get `SRC nnn` virtual sources. Subscriptions and locks carry across, and existing virtual sources keep their ids.
 
+## Routing mode and alerts (v0.5)
+
+- **Preset mode is the default.** Typing in the grid queues presets (yellow cells). **TAKE** (or Ctrl+Enter) fires them.
+- **Direct routing** is a toggle in the header and is off by default. When it is on, Enter routes immediately and a red **● DIRECT ROUTING** badge stays visible. The choice is saved per browser in `localStorage.routingMode`.
+- **Alerts are grouped.** The server coalesces alerts for about 600 ms (`alertWindowMs`), so you get one alert per destination per event, with level ranges. For example: `DST 005 diverged on 17 levels (V, A1–A16) — changed outside Nexus Control …` or `DST 005: route not confirmed on V, A1–A16`. When the same alert repeats it gets a ×n count badge. Expand **n levels** to see each level.
+- TAKE summaries group held and skipped levels by reason, as ranges.
+- **Rename:** the product is now Nexus Control (package `nexus-control`). The database path (`data/surge.db`) and the saved login key are unchanged, so existing data and sessions carry over.
+
 ## Hardware test checklist (real Ultrix)
 
 The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, srcHi, srcLo]` (cmds 129–132, 149, 151) matches the simulator, but **it has not been verified on hardware yet**. Do the first test with a single spare destination.
 
 1. **Enable SW-P-08 on the Ultrix.** In DashBoard, open the Ultrix → *Configuration → Third-party / Protocols*. Add a **SW-P-08** (Probel/General Switcher) session on **TCP port 8910**, matrix 1 (index 0), and ensure the levels map to V + A1–A16. Note whether the session is in "matrix mode" (it affects byte order; see step 5).
-2. Make sure the Surge Router host can reach it: `nc -vz <ultrix-ip> 8910`.
+2. Make sure the Nexus Control host can reach it: `nc -vz <ultrix-ip> 8910`.
 3. Run `npm start`, open **Configuration → Router connection**, untick *Use built-in simulator*, enter the Ultrix IP and port 8910, tick *Debug frame logging*, and click **Save & reconnect**. The status should show *connected*. If it doesn't, the last error says why (refused / timeout).
    On **Configuration → Router size**, enter the Ultrix's real source and destination counts and save. Then build the virtual sources and destinations: type them in, paste from Excel, import a CSV, or start with *Generate 1:1* and rename.
 4. **Tally dump:** the header badge should go green ("Ultrix connected"). On the Router size page, check the driver stats. *Levels dumped* should list all 17 levels, and *outside configured size* should be 0. The log shows TX cmd 149 (extended dump). If a level gets no reply, the driver falls back to standard cmd 21 for that level, and if a level is still silent it interrogates each destination on it. Spot-check 3–4 cells against DashBoard. A cell showing `#n unmapped` means the physical source has no virtual source yet.
@@ -167,5 +177,5 @@ All ports and levels are 0-based in the API; the UI shows them 1-based.
 
 - **Open http://localhost:8787 (or http://127.0.0.1:8787).** By default the server binds `HOST=localhost`, which covers IPv4 and IPv6 loopback (macOS resolves `localhost` to `::1`).
 - **To reach it from other machines:** `HOST=0.0.0.0 SURGE_PASSWORD=<something> npm start`, then browse to `http://<this-machine-ip>:8787`. Set a real password first, because the default is admin/surge.
-- **404 / "web UI not built":** run `npm start` inside the surge-router folder. It builds the UI. Paths now resolve from the repo, so the working directory no longer matters.
+- **404 / "web UI not built":** run `npm start` inside the nexus-control folder (formerly surge-router). It builds the UI. Paths now resolve from the repo, so the working directory no longer matters.
 - **"Connecting…" forever (older versions):** this was caused by a saved login token from a different database. The UI now checks the token over HTTP and drops you back to sign-in. If the server itself is down, a red "can't reach the Surge Router server" banner appears and the UI keeps retrying. On an old build, hard-reload or clear the site's storage.

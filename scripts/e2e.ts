@@ -58,6 +58,7 @@ try {
 
   s.sim.externalRoute(0, 1, 99);
   await waitFor(async () => (await s.call("GET", "/api/state")).diverged.includes("1:0"), 3000, "divergence");
+  await waitFor(() => events.some((e) => e.type === "event" && e.event.type === "alert" && /diverged/.test(e.event.message)), 3000, "diverged alert").catch(() => {});
   assert(events.some((e) => e.type === "event" && e.event.type === "alert" && /diverged/.test(e.event.message)), "external change flagged as diverged + alert pushed over WS");
   await s.call("POST", "/api/divergence/1/0", { action: "reassert" });
   await waitFor(() => s.sim.xpt[0][1] === 20, 3000, "reassert"); ok("divergence reassert re-routed dest to subscribed source");

@@ -37,6 +37,13 @@ try {
   const nrows = await page.evaluate(() => new Set([...document.querySelectorAll("[data-testid=routing-grid] .ag-row[row-id]")].map((r) => r.getAttribute("row-id"))).size);
   if (nrows !== 16) throw new Error("rows != virtual dests: " + nrows);
   ok("levels V..A16 are columns; rows are the 16 virtual destinations");
+  if (await page.isChecked("[data-testid=direct-toggle]") || await page.$("[data-testid=direct-badge]")) throw new Error("direct routing should be off by default");
+  await page.check("[data-testid=direct-toggle]"); await page.waitForSelector("[data-testid=direct-badge]");
+  await page.reload(); await page.waitForSelector("[data-testid=direct-badge]", { timeout: 8000 });
+  const cr = await page.$eval("[data-testid=footer-credit] a", (a) => [a.textContent, a.getAttribute("href"), a.target, a.rel].join("|"));
+  if (cr !== "Surge Point Productions|https://www.surgepointproductions.com|_blank|noopener") throw new Error("credit link: " + cr);
+  ok("footer credit 'Nexus Control by Surge Point Productions' links out in a new tab (rel=noopener)");
+  ok("preset mode is the default; Direct routing toggle shows a red badge and is remembered after reload (localStorage)");
 
   await page.click(cellSel(VD[0], 0)); await page.keyboard.type("s"); await page.waitForSelector(".se input"); await page.keyboard.type("rc 01", { delay: 10 });
   const hi = await page.textContent(".se-list li.hi");
@@ -68,7 +75,7 @@ try {
   await typeInto(page, VD[5], "all", "SRC 015");
   await waitFor(() => s.sim.xpt.every((row) => row[5] === 14), 1200, "all 17 levels in one burst");
   const burstMs = Date.now() - t0; s.sim.ackDelayMs = 0;
-  await page.waitForFunction(() => /TAKE: 17 crosspoint\(s\) — routed SRC 015 → DST 006: V, A1, .*A16/.test(document.querySelector("[data-testid=msg]")?.textContent ?? ""), null, { timeout: 3000 });
+  await page.waitForFunction(() => /TAKE: 17 crosspoint\(s\) — routed SRC 015 → DST 006: V, A1(–|, .*)A16/.test(document.querySelector("[data-testid=msg]")?.textContent ?? ""), null, { timeout: 3000 });
   ok(`All-levels take with 150 ms ACK latency: all 17 levels routed in ${burstMs} ms; summary names the levels`);
 
   // Regression: an All-levels take always overwrites breakaways, including when the typed source is the one the All cell shows.
@@ -120,14 +127,14 @@ try {
   st = await s.call("GET", "/api/state"); if (st.subs["10:1"] !== cam.id) throw new Error("paste VS sub");
   ok("paste of a 2×2 TSV block routed virtual sources level by level");
 
-  await page.check(".toggle input");
+  await page.uncheck("[data-testid=direct-toggle]");
   await typeInto(page, VD[12], 0, "SRC 004");
   await page.waitForSelector(`${cellSel(VD[12], 0)}.preset`);
   if (s.sim.xpt[0][12] === 3) throw new Error("preset routed early");
   await page.keyboard.press("Control+Enter");
   await waitFor(() => s.sim.xpt[0][12] === 3, 3000, "preset take");
   ok("preset mode: entry shows as preset, routes only on TAKE (Ctrl+Enter)");
-  await page.uncheck(".toggle input");
+  await page.check("[data-testid=direct-toggle]");
 
   await s.call("PUT", `/api/locks/${VD[14]}`, { mode: "lock" });
   await page.waitForSelector(`${cellSel(VD[14], 0)}.lock`);
@@ -238,7 +245,7 @@ try {
   ok("router offline: UI still loads the grid and shows 'Ultrix offline'");
   await s.app.stop();
   await p6.waitForSelector("[data-testid=server-unreachable]", { timeout: 6000 });
-  ok("server stopped: visible 'can't reach the Surge Router server' banner");
+  ok("server stopped: visible 'can't reach the Nexus Control server' banner");
   await p6.close();
   console.log(`\nUI E2E PASSED (${pass} checks)`);
 } catch (e) { console.error(e); console.log(`\nUI E2E FAILED after ${pass} checks`); process.exitCode = 1; }

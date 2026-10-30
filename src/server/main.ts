@@ -16,5 +16,5 @@ const a = await buildApp({
 const port = await a.start();
 const t = a.driver.target;
 const h = e.HOST ?? "localhost";
-console.log(`[server] Surge Router on http://${h === "0.0.0.0" || h === "::" ? "<this-machine-ip>" : h}:${port}${h === "localhost" ? " (also http://127.0.0.1:" + port + ")" : ""}  (router ${t.host}:${t.port}${a.sim ? ", built-in simulator" : ""}; change it on Configuration → Router connection)`);
+console.log(`[server] Nexus Control on http://${h === "0.0.0.0" || h === "::" ? "<this-machine-ip>" : h}:${port}${h === "localhost" ? " (also http://127.0.0.1:" + port + ")" : ""}  (router ${t.host}:${t.port}${a.sim ? ", built-in simulator" : ""}; change it on Configuration → Router connection)`);
 for (const s of ["SIGINT", "SIGTERM"]) process.on(s, async () => { await a.stop(); process.exit(0); });

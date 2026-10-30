@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { api, token, setToken } from "./api";
 import { SpreadGrid, CellView, GridCol, ck } from "./SpreadGrid";
-import { Col, Entry, planTakes, resolveName, reverseName, parseConfigCell, resolvePort } from "./routing";
+import { Col, Entry, planTakes, resolveName, reverseName, parseConfigCell, resolvePort, levelRanges } from "./routing";
 type State = any;
 
 export function App() {
@@ -13,7 +13,7 @@ export function App() {
 function Login({ onToken }: { onToken: (t: string) => void }) {
   const [u, setU] = useState("admin"), [p, setP] = useState(""), [err, setErr] = useState("");
   return <form className="login" onSubmit={async (e) => { e.preventDefault(); try { onToken((await api("POST", "/api/login", { username: u, password: p })).token); } catch (x: any) { setErr(x.message); } }}>
-    <h2>Surge Router</h2><input value={u} onChange={(e) => setU(e.target.value)} placeholder="user" />
+    <h2>Nexus Control</h2><div className="credit" data-testid="login-credit">by <a href="https://www.surgepointproductions.com" target="_blank" rel="noopener">Surge Point Productions</a></div><input value={u} onChange={(e) => setU(e.target.value)} placeholder="user" />
     <input type="password" value={p} onChange={(e) => setP(e.target.value)} placeholder="password" autoFocus />
     <button className="primary">Sign in</button><div style={{ color: "#e74c3c" }}>{err}</div></form>;
 }
@@ -22,7 +22,7 @@ const logout = () => { setToken(""); location.reload(); };
 
 function useLiveState() {
   const [state, setState] = useState<State | null>(null);
-  const [alerts, setAlerts] = useState<{ severity: string; message: string; ts: number }[]>([]);
+  const [alerts, setAlerts] = useState<{ severity: string; message: string; ts: number; key?: string; count: number; levelNames?: string[] }[]>([]);
   /** null = fine; otherwise a visible "server unreachable" message (the router being offline is NOT this) */
   const [conn, setConn] = useState<string | null>(null);
   useEffect(() => {
@@ -35,7 +35,7 @@ function useLiveState() {
         if (r.status === 401) { logout(); return; }
         if (!r.ok) throw new Error(`server answered HTTP ${r.status}`);
         setState(await r.json()); setConn(null); tries = 0; open();
-      } catch (x: any) { retry(`Can't reach the Surge Router server at ${location.host} (${x.message ?? x}). Is it running? Retrying…`); }
+      } catch (x: any) { retry(`Can't reach the Nexus Control server at ${location.host} (${x.message ?? x}). Is it running? Retrying…`); }
     };
     const retry = (why: string) => { if (closed) return; tries++; setConn(why); timer = setTimeout(boot, Math.min(1000 * tries, 5000)); };
     const open = () => {
@@ -43,9 +43,14 @@ function useLiveState() {
       ws.onmessage = (m) => {
         const msg = JSON.parse(m.data);
         if (msg.type === "snapshot") { setState(msg.state); setConn(null); }
-        else if (msg.event.type === "alert") setAlerts((a) => [{ ...msg.event, ts: Date.now() }, ...a].slice(0, 50));
+        else if (msg.event.type === "alert") setAlerts((a) => {
+          // same event for the same destination again → bump its count badge instead of adding another line
+          const ev = msg.event, i = a.findIndex((x) => x.message === ev.message && (x.key ?? "") === (ev.key ?? ""));
+          if (i >= 0) { const m = { ...a[i], ts: Date.now(), count: a[i].count + 1 }; return [m, ...a.slice(0, i), ...a.slice(i + 1)]; }
+          return [{ ...ev, ts: Date.now(), count: 1 }, ...a].slice(0, 50);
+        });
       };
-      ws.onclose = () => { if (!closed) retry(`Lost the live connection to the Surge Router server at ${location.host}. Reconnecting…`); };
+      ws.onclose = () => { if (!closed) retry(`Lost the live connection to the Nexus Control server at ${location.host}. Reconnecting…`); };
     };
     boot();
     return () => { closed = true; clearTimeout(timer); ws?.close(); };
@@ -68,7 +73,10 @@ function Main() {
   const { state, alerts, setAlerts, conn } = useLiveState();
   const [tab, setTab] = useState<Tab>("grid");
   const [destQ, setDestQ] = useState("");
-  const [presetMode, setPresetMode] = useState(false);
+  // Preset mode is the default; direct routing must be switched on, and the choice is remembered per browser.
+  const [direct, setDirectRaw] = useState(() => { try { return localStorage.getItem("routingMode") === "direct"; } catch { return false; } });
+  const setDirect = (on: boolean) => { setDirectRaw(on); try { localStorage.setItem("routingMode", on ? "direct" : "preset"); } catch { /* private mode */ } };
+  const presetMode = !direct;
   const [presets, setPresets] = useState(new Map<string, Entry>());
   const [msg, setMsg] = useState<{ text: string; error?: boolean }>({ text: "" });
   const [errors, flash] = useFlash();
@@ -80,18 +88,20 @@ function Main() {
       setMsg({ text: `Nothing routed — ${plan.errors[0].error}${plan.errors.length > 1 ? ` (+${plan.errors.length - 1} more)` : ""}`, error: true });
       return false;
     }
-    let routed = 0; const held: string[] = [], skipped: string[] = [], lines: string[] = [];
-    const lvNames = (ls: { level: number }[]) => ls.map((x) => state.levels[x.level]).join(", ");
+    let routed = 0, routedSkipped = 0; const held: string[] = [], skipped: string[] = [], lines: string[] = [];
+    const lvNames = (ls: { level: number }[]) => levelRanges(ls.map((x) => x.level), state.levels);
+    // group per-level reasons: "DST 002 held on V, A1–A16 (locked by bob)"
+    const grouped = (who: string, xs: { level: number; reason: string }[]) => { const m = new Map<string, number[]>(), orig = new Map<string, string>(); for (const x of xs) { const r = x.reason.replace(new RegExp(`\\b(${state.levels.join("|")})\\b`), "").replace(/\s+/g, " ").trim(); m.set(r, [...(m.get(r) ?? []), x.level]); orig.set(r, x.reason); } return [...m].map(([r, ls]) => `${who}${levelRanges(ls, state.levels)} (${ls.length === 1 ? orig.get(r) : r.replace(/ has no destination\b/, " has no destination on these levels")})`); };
     for (const t of plan.takes) {
       try {
         const r = await api("POST", "/api/take", { ...t, panel: "web" });
         routed += r.routed.length;
         if (r.routed.length) lines.push(`${vsName(state, t.vsource)} → ${vdName(state, t.vdest)}: ${lvNames(r.routed)}`);
-        r.held.forEach((h: any) => held.push(`${vdName(state, t.vdest)} ${state.levels[h.level]} (${h.reason})`));
-        r.skipped.forEach((s: any) => skipped.push(`${state.levels[s.level]} (${s.reason})`));
+        held.push(...grouped(`${vdName(state, t.vdest)} `, r.held));
+        skipped.push(...grouped("", r.skipped)); routedSkipped += r.skipped.length;
       } catch (e: any) { setMsg({ text: e.message, error: true }); return false; }
     }
-    setMsg({ text: `TAKE: ${routed} crosspoint(s)` + (lines.length ? ` — routed ${lines.join("; ")}` : "") + (held.length ? ` · held: ${held.join(", ")}` : "") + (skipped.length ? ` · skipped ${skipped.length}: ${skipped.join(", ")}` : ""), error: held.length > 0 || routed === 0 });
+    setMsg({ text: `TAKE: ${routed} crosspoint(s)` + (lines.length ? ` — routed ${lines.join("; ")}` : "") + (held.length ? ` · held: ${held.join(", ")}` : "") + (skipped.length ? ` · skipped ${routedSkipped}: ${skipped.join("; ")}` : ""), error: held.length > 0 || routed === 0 });
     return true;
   }, [state]);
 
@@ -110,7 +120,7 @@ function Main() {
     window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k);
   }, [take, presets]);
 
-  if (!state) return <div style={{ padding: 20 }} data-testid="loading">{conn ? <div className="srv-down" data-testid="server-unreachable">⚠ {conn}</div> : "Connecting to the Surge Router server…"}
+  if (!state) return <div style={{ padding: 20 }} data-testid="loading">{conn ? <div className="srv-down" data-testid="server-unreachable">⚠ {conn}</div> : "Connecting to the Nexus Control server…"}
     <p><button onClick={logout}>Back to sign-in</button></p></div>;
   const presetView = new Map([...presets].map(([k, e]) => [k, e.text]));
   const T = (id: Tab, label: string) => <button className={tab === id ? "on" : ""} data-testid={`tab-${id}`} onClick={() => { setTab(id); setMsg({ text: "" }); }}>{label}</button>;
@@ -118,7 +128,7 @@ function Main() {
   return <>
     {conn && <div className="srv-down" data-testid="server-unreachable">⚠ {conn}</div>}
     <header>
-      <h1>⚡ Surge Router</h1>
+      <h1>⚡ Nexus Control</h1>
       <span className={`pill ${state.routerUp ? "up" : "down"}`} title={state.connection ? `${state.connection.target.host}:${state.connection.target.port}` : ""}>{state.connection?.simulator ? "Simulator" : "Ultrix"} {state.routerUp ? "connected" : "offline"}</span>
       <span>{state.size.dests} dst × {state.size.sources} src · matrix {state.matrix + 1} · {state.levels.length} levels</span>
       {T("grid", "Routing")}
@@ -132,9 +142,10 @@ function Main() {
     <div className="bar">
       {tab === "grid" && <>
         <input placeholder="filter destinations" value={destQ} onChange={(e) => setDestQ(e.target.value)} />
-        <label className="toggle"><input type="checkbox" checked={presetMode} onChange={(e) => { setPresetMode(e.target.checked); setPresets(new Map()); }} /> Preset mode</label>
+        <label className={`toggle ${direct ? "direct-on" : ""}`} title="Off: typing queues presets and TAKE fires them. On: Enter routes immediately."><input type="checkbox" data-testid="direct-toggle" checked={direct} onChange={(e) => { setDirect(e.target.checked); setPresets(new Map()); }} /> Direct routing</label>
+        {direct && <span className="direct-badge" data-testid="direct-badge">● DIRECT ROUTING — Enter routes immediately</span>}
         {presetMode && <><button className="primary" disabled={!presets.size} onClick={take}>TAKE {presets.size || ""} (Ctrl+⏎)</button><button disabled={!presets.size} onClick={() => setPresets(new Map())}>Clear presets</button></>}
-        <span className="hint">Type a source or virtual source name in a cell · Enter routes{presetMode ? " (as preset)" : ""} · Shift+click/arrows selects · Ctrl+V paste · Ctrl+D fill down · “All levels” routes the source on every level both sides map</span>
+        <span className="hint">Type a source or virtual source name in a cell · {presetMode ? "Enter queues a preset, TAKE fires" : "Enter routes immediately"} · Shift+click/arrows selects · Ctrl+V paste · Ctrl+D fill down · “All levels” routes the source on every level both sides map</span>
       </>}
       {(tab === "sources" || tab === "dests" || tab === "virtuals") && <CfgToolbar kind={tab} state={state} setMsg={setMsg} />}
       <span className={`msg ${msg.error ? "error" : ""}`} data-testid="msg">{msg.text}</span>
@@ -148,6 +159,7 @@ function Main() {
         : <CfgGrid key={tab} kind={tab} state={state} setMsg={setMsg} errors={errors} flash={flash} />}</div>
       <Side state={state} alerts={alerts} clear={() => setAlerts([])} />
     </main>
+    <footer className="credit" data-testid="footer-credit">Nexus Control by <a href="https://www.surgepointproductions.com" target="_blank" rel="noopener">Surge Point Productions</a></footer>
   </>;
 }
 
@@ -344,7 +356,8 @@ function Side({ state, alerts, clear }: any) {
       {vdFor(d, l)} {state.levels[l]}: now {reverseName(state, l, state.tally[l][d]).name}, wants {vsName(state, state.subs[k])}
       <div><button onClick={() => api("POST", `/api/divergence/${d}/${l}`, { action: "reassert" })}>Reassert</button> <button onClick={() => api("POST", `/api/divergence/${d}/${l}`, { action: "release" })}>Release</button></div></div>; })}
     <h3>Alerts <button style={{ fontSize: 10, padding: "0 6px" }} onClick={clear}>clear</button></h3>
-    {alerts.map((a: any, i: number) => <div key={i} className={`alert ${a.severity}`}>{new Date(a.ts).toLocaleTimeString()} {a.message}</div>)}
+    {alerts.map((a: any, i: number) => <div key={i} className={`alert ${a.severity}`} data-testid="alert">{new Date(a.ts).toLocaleTimeString()} {a.message}{a.count > 1 && <b className="count" title="repeated">×{a.count}</b>}
+      {a.levelNames?.length > 1 && <details><summary>{a.levelNames.length} levels</summary>{a.levelNames.join(" ")}</details>}</div>)}
     <h3>Legend</h3>
     <div className="legend"><span className="xc sub srcsub"><b className="src">SRC</b> source</span><span className="xc sub"><b className="vs">VS</b> virtual source</span><span className="xc unmapped">#n unmapped</span><span className="xc div">diverged</span><span className="xc pend">pending</span><span className="xc preset">preset</span><span className="xc err">invalid</span></div>
   </aside>;

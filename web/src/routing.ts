@@ -122,3 +122,18 @@ export function pasteEntries(clip: string[][], rect: { dests: number[]; cols: Co
   clip.forEach((row, i) => row.forEach((text, j) => { const d = allDests[r0 + i], c = allCols[c0 + j]; if (d !== undefined && c !== undefined) out.push({ dest: d, col: c, text }); }));
   return out;
 }
+
+// (same as src/engine/alerts.ts levelRanges; the web bundle does not import server code)
+/** [0,1,2,...,16] with names V,A1..A16 → "V, A1–A16". Consecutive level indexes collapse into ranges. */
+export function levelRanges(levels: number[], names: string[]): string {
+  const ls = [...new Set(levels)].sort((a, b) => a - b), out: string[] = [];
+  for (let i = 0; i < ls.length; ) {
+    let j = i; while (j + 1 < ls.length && ls[j + 1] === ls[j] + 1 && sameFamily(names[ls[j]], names[ls[j + 1]])) j++;
+    const a = names[ls[i]] ?? `L${ls[i]}`, b = names[ls[j]] ?? `L${ls[j]}`;
+    out.push(i === j ? a : j === i + 1 ? `${a}, ${b}` : `${a}–${b}`); i = j + 1;
+  }
+  return out.join(", ");
+}
+// "V" and "A1" are different families, so V–A16 is never written; A1..A16 is.
+const sameFamily = (a = "", b = "") => a.replace(/\d+$/, "") === b.replace(/\d+$/, "") && /\d$/.test(a) && /\d$/.test(b);
+
