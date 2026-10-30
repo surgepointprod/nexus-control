@@ -50,6 +50,21 @@ describe("engine", () => {
     expect(e.subs.has("1:0")).toBe(false); expect(e.subs.get("1:1")).toBe(v.id);
   });
 
+  it("All-levels takeV overwrites breakaways (physical, other VS, diverged, same source) and resends every level", async () => {
+    const all = Object.fromEntries(e.levels.map((_, l) => [l, { t: "p" as const, port: 10 }]));
+    const cam = e.createVSource("CAMX", all), other = e.createVSource("OTHER", { 3: { t: "p", port: 20 } });
+    const d = e.createVDest("DX", Object.fromEntries(e.levels.map((_, l) => [l, 30])));
+    e.takeV(d.id, cam.id, undefined, "u"); await tick();
+    e.take(30, { t: "p", port: 7 }, [0], "u"); e.takeV(d.id, other.id, [3], "u"); await tick();
+    e.onConnected(5, 30, 9); // out-of-band change → diverged
+    r.sent = [];
+    const res = e.takeV(d.id, cam.id, undefined, "u");
+    expect(res.routed).toHaveLength(17); expect(r.sent).toHaveLength(17); // unconditional, even levels already on port 10
+    await tick();
+    for (let l = 0; l < 17; l++) { expect(e.tally[l][30]).toBe(10); expect(e.subs.get(`30:${l}`)).toBe(cam.id); }
+    expect(e.diverged.size).toBe(0);
+  });
+
   it("detects cycles and depth limit", () => {
     const a = e.createVSource("A", { 0: { t: "p", port: 1 } });
     const b = e.createVSource("B", { 0: { t: "v", id: a.id } });

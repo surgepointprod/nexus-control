@@ -10,20 +10,27 @@ export interface GridCol { id: Col; header: string; pinned?: boolean; width?: nu
 export const ck = (row: number, col: Col) => `${row}|${col}`;
 
 /** Type-ahead cell editor: suggestions for physical + virtual sources; Enter accepts the highlighted match. */
-const SourceEditor = forwardRef((p: CustomCellEditorProps & { names: NameState; exclude?: string; noSuggest?: boolean; placeholder?: string }, _ref) => {
+const SourceEditor = forwardRef((p: CustomCellEditorProps & { names: NameState; exclude?: string; noSuggest?: boolean; placeholder?: string; commit: (text: string) => void }, _ref) => {
   const start = p.eventKey && p.eventKey.length === 1 ? p.eventKey : p.eventKey === "Backspace" || p.eventKey === "Delete" ? "" : String(p.initialValue ?? "");
   const [text, setText] = useState(start);
+  // Only an actual edit commits; opening a cell and leaving it untouched must not re-take.
+  const edited = useRef(!!(p.eventKey && p.eventKey.length === 1));
+  // The editor commits itself when it closes (Enter/Tab/click-away), not via the grid's valueSetter: the grid skips the
+  // setter when the typed value equals the cell's current value, which silently dropped re-takes on the All-levels column.
+  const final = useRef(start), escaped = useRef(false);
+  useEffect(() => () => { if (edited.current && !escaped.current) p.commit(final.current); }, []);
   const sugg = useMemo(() => (p.noSuggest ? [] : suggest(text, p.names, 8).filter((s) => s.label !== p.exclude)), [text, p.names]);
   const [hi, setHi] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
   const autoHi = text.trim() && !/^\d+$/.test(text.trim()) && sugg.length ? 0 : -1;
   const cur = hi >= 0 ? hi : autoHi;
   useEffect(() => { input.current?.focus(); if (!(p.eventKey && p.eventKey.length === 1)) input.current?.select(); }, []);
-  useEffect(() => { p.onValueChange(cur >= 0 && sugg[cur] ? sugg[cur].label : text); }, [text, cur, sugg]);
-  const pick = (s: Suggestion) => { p.onValueChange(s.label); setTimeout(() => p.stopEditing(), 0); };
+  useEffect(() => { final.current = cur >= 0 && sugg[cur] ? sugg[cur].label : text; p.onValueChange(final.current); }, [text, cur, sugg]);
+  const pick = (s: Suggestion) => { edited.current = true; final.current = s.label; p.onValueChange(s.label); setTimeout(() => p.stopEditing(), 0); };
   return <div className="se">
-    <input ref={input} value={text} spellCheck={false} placeholder={p.placeholder ?? "type source…"} onChange={(e) => { setText(e.target.value); setHi(-1); }}
+    <input ref={input} value={text} spellCheck={false} placeholder={p.placeholder ?? "type source…"} onChange={(e) => { edited.current = true; setText(e.target.value); setHi(-1); }}
       onKeyDown={(e) => {
+        if (e.key === "Escape") escaped.current = true;
         if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); setHi(Math.min(cur + 1, sugg.length - 1)); }
         if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); setHi(Math.max(cur - 1, -1)); }
       }} />
@@ -90,9 +97,10 @@ export function SpreadGrid(props: Props) {
     ...cols.map((c): ColDef => ({
       headerName: c.header, colId: String(c.id), pinned: c.pinned ? "left" : undefined, width: c.width ?? 112, sortable: false,
       editable: c.editable !== false, cellEditor: SourceEditor, cellEditorPopup: true, cellEditorPopupPosition: "over",
-      cellEditorParams: (p: any) => ({ names: props.names, exclude: props.excludeSelf?.(p.data.key), noSuggest: c.suggest === false, placeholder: c.placeholder }),
+      cellEditorParams: (p: any) => ({ commit: (text: string) => onEntries([{ dest: p.data.key, col: c.id, text }]), names: props.names, exclude: props.excludeSelf?.(p.data.key), noSuggest: c.suggest === false, placeholder: c.placeholder }),
       valueGetter: (p) => val(p.data.key, c.id),
-      valueSetter: (p) => { if (String(p.newValue ?? "") !== String(p.oldValue ?? "") || p.newValue) onEntries([{ dest: p.data.key, col: c.id, text: String(p.newValue ?? "") }]); return false; },
+      equals: () => true,
+      valueSetter: () => false, // commits happen in SourceEditor (see above)
       cellClass: (p) => {
         const v = cell(p.data.key, c.id), k = ck(p.data.key, c.id);
         return ["xc", v.sub ? "sub" : "", v.diverged ? "div" : "", v.pending ? "pend" : "", v.lock ? "lock" : "", v.muted ? "muted" : "", v.unmapped ? "unmapped" : "", v.nolvl ? "nolvl" : "", c.id === "name" ? "namecol" : "",

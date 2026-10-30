@@ -71,6 +71,22 @@ try {
   await page.waitForFunction(() => /TAKE: 17 crosspoint\(s\) — routed SRC 015 → DST 006: V, A1, .*A16/.test(document.querySelector("[data-testid=msg]")?.textContent ?? ""), null, { timeout: 3000 });
   ok(`All-levels take with 150 ms ACK latency: all 17 levels routed in ${burstMs} ms; summary names the levels`);
 
+  // Regression: an All-levels take always overwrites breakaways, including when the typed source is the one the All cell shows.
+  await typeInto(page, VD[6], "all", "SRC 010");
+  await waitFor(() => s.sim.xpt.every((row) => row[6] === 9), 3000, "base all take");
+  await typeInto(page, VD[6], 0, "SRC 003"); await typeInto(page, VD[6], 3, "SRC 004");
+  await waitFor(() => s.sim.xpt[0][6] === 2 && s.sim.xpt[3][6] === 3, 3000, "breakaways");
+  for (const [name, port] of [["SRC 003", 2], ["SRC 010", 9], ["SRC 010", 9]] as const) {
+    s.sim.externalRoute(5, 6, 0); // stale/out-of-band level too
+    await typeInto(page, VD[6], "all", name);
+
+    await waitFor(() => s.sim.xpt.every((row) => row[6] === port), 3000, `All take ${name} overwrites every breakaway`);
+    const st2 = await s.call("GET", "/api/state");
+    const vd = st2.vdests.find((v: any) => v.id === VD[6]);
+    if (!Object.entries(vd.levels).every(([l, d]) => st2.subs[`${d}:${l}`] === st2.vsources.find((v: any) => v.name === name).id)) throw new Error("subs not reset");
+  }
+  ok("All-levels take overwrites breakaways (V, A3, out-of-band A5) on every level, even re-typing the shown/same source");
+
   const before = s.sim.xpt[0][3];
   await typeInto(page, VD[3], 0, "NOPE 99");
   await page.waitForSelector(`${cellSel(VD[3], 0)}.err`);
