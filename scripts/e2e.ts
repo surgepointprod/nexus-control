@@ -1,5 +1,5 @@
 // End-to-end: REST/WS API -> engine -> SW-P-08 driver -> TCP -> Ultrix simulator, and back.
-// Everything routed is virtual: virtual sources × virtual destinations, each level mapped to a physical Ultrix port.
+// Everything routed is virtual: virtuals × virtual destinations, each level mapped to a physical Ultrix port.
 import WebSocket from "ws";
 import net from "node:net";
 import { startStack, waitFor } from "./harness.js";
@@ -17,7 +17,7 @@ try {
   await waitFor(async () => (await s.call("GET", "/api/state")).tally[16][299] === 299, 4000, "tally dump");
   ok("driver connected to simulator and loaded tally dump (17 levels × 300 dests)");
   let st = await s.call("GET", "/api/state");
-  assert(st.vsources.length === 0 && st.vdests.length === 0, "fresh database starts with no virtual sources/destinations");
+  assert(st.vsources.length === 0 && st.vdests.length === 0, "fresh database starts with no virtuals/destinations");
 
   const events: any[] = [];
   const ws = new WebSocket(s.base().replace("http", "ws") + "/ws?token=" + s.token);
@@ -38,7 +38,7 @@ try {
   for (const d of [1, 2, 3]) vds.push(await s.call("POST", "/api/vdests", { name: `DST ${d + 1}`, levels: { 0: d, 1: d } }));
   for (const vd of vds) await s.call("POST", "/api/take", { vdest: vd.id, vsource: show.id });
   await waitFor(() => [1, 2, 3].every((d) => s.sim.xpt[0][d] === 270 && s.sim.xpt[1][d] === 271), 3000, "vs take");
-  ok("virtual source following another (SHOW→CAM1) routes and subscribes 3 virtual destinations");
+  ok("virtual following another (SHOW→CAM1) routes and subscribes 3 virtual destinations");
 
   await s.call("PUT", `/api/locks/${vds[2].id}`, { mode: "lock" });
   const rp = await s.call("PUT", `/api/vsources/${cam.id}/levels/0`, { target: { t: "p", port: 20 } });
@@ -49,7 +49,7 @@ try {
   let err: any; try { await s.call("PUT", `/api/vsources/${show.id}/levels/0`, { target: { t: "v", id: show2.id } }); } catch (e) { err = e; }
   assert(err && /cycle/.test(err.message), "cycle SHOW→SHOW2→SHOW rejected: " + err?.message);
   let err2: any; try { await s.call("POST", "/api/vsources", { name: "show2", levels: {} }); } catch (e) { err2 = e; }
-  assert(!!err2, "names are unique across sources and virtual sources");
+  assert(!!err2, "names are unique across sources and virtuals");
 
   const vt = await s.call("POST", "/api/vsources", { name: "VT", levels: L({ 0: 5 }) });
   await s.call("POST", "/api/take", { vdest: vds[1].id, vsource: vt.id, levels: [0] });
@@ -67,10 +67,34 @@ try {
   await waitFor(async () => (await s.call("GET", "/api/state")).diverged.includes("3:1"), 5000, "resync");
   ok("reconnect + tally-dump resync detected change made while disconnected");
 
+  // Subscriptions (logical buses): destinations that take a subscription follow whatever is routed into it
+  const bus = await s.call("POST", "/api/vsources", { name: "PGM BUS", kind: "bus", description: "programme" });
+  const s1 = await s.call("POST", "/api/vsources", { name: "S1", levels: L({ 0: 60, 1: 61 }) });
+  const s2 = await s.call("POST", "/api/vsources", { name: "S2", levels: L({ 0: 70, 1: 71 }) });
+  const fd = [];
+  for (const d of [50, 51]) fd.push(await s.call("POST", "/api/vdests", { name: `FOL ${d}`, levels: { 0: d, 1: d } }));
+  for (const vd of fd) await s.call("POST", "/api/take", { vdest: vd.id, vsource: bus.id });
+  st = await s.call("GET", "/api/state");
+  assert(st.vsources.find((v: any) => v.id === bus.id).carries.length === 17 && st.subs["50:0"] === bus.id && st.subs["51:1"] === bus.id, "subscription created (carries all 17 levels); destinations follow it while still empty");
+  await s.call("POST", "/api/take", { bus: bus.id, vsource: s1.id });
+  await waitFor(() => [50, 51].every((d) => s.sim.xpt[0][d] === 60 && s.sim.xpt[1][d] === 61), 3000, "bus route");
+  ok("routing S1 into PGM BUS reroutes every following destination per level");
+  await s.call("PUT", `/api/locks/${fd[1].id}`, { mode: "lock" });
+  const rb = await s.call("POST", "/api/take", { bus: bus.id, vsource: s2.id });
+  await waitFor(() => s.sim.xpt[0][50] === 70 && s.sim.xpt[1][50] === 71, 3000, "bus route 2");
+  await waitFor(() => events.some((e) => e.type === "event" && /not following PGM BUS/.test(e.event.message ?? "")), 2000, "held alert").catch(() => {});
+  assert(rb.heldDests.length === 2 && s.sim.xpt[0][51] === 60 && events.some((e) => e.type === "event" && /held on .* not following PGM BUS → S2/.test(e.event.message ?? "")), "locked follower held (one grouped alert), others rerouted");
+  let inUse: any; try { await s.call("DELETE", `/api/vsources/${bus.id}`); } catch (e) { inUse = e; }
+  assert(inUse?.status === 409 && /in use/.test(inUse.message), "deleting a subscription in use is refused with a warning (409)");
+  await s.call("DELETE", `/api/vsources/${bus.id}?force=1`);
+  st = await s.call("GET", "/api/state");
+  assert(!st.vsources.some((v: any) => v.id === bus.id) && st.subs["50:0"] === undefined && s.sim.xpt[0][50] === 70, "force delete releases followers and keeps their routes");
+  await s.call("PUT", `/api/locks/${fd[1].id}`, { mode: null });
+
   // CSV round trip
   const csv: string = await s.call("GET", "/api/config/sources/csv");
   const vcsv: string = await s.call("GET", "/api/config/virtuals/csv");
-  assert(csv.split("\n")[0].startsWith("name,V,A1,A2") && !/SHOW/.test(csv) && /SHOW,CAM1,CAM1/.test(vcsv) && /CAM1,21,272,273/.test(csv), "CSV export: Sources as 1-based numbers, Virtual Sources as source names");
+  assert(csv.split("\n")[0].startsWith("name,V,A1,A2") && !/SHOW/.test(csv) && /SHOW,CAM1,CAM1/.test(vcsv) && /CAM1,21,272,273/.test(csv), "CSV export: Sources as 1-based numbers, Virtuals as source names");
   let bad: any; try { await s.call("POST", "/api/config/dests/import", { csv: "name,V\nX,9999\n" }); } catch (e) { bad = e; }
   assert(bad?.status === 400 && /out of range/.test(bad.message), "CSV import validates before changing anything");
   const imp = await s.call("POST", "/api/config/dests/import", { csv: "name\tV\tA1\nMON A\t282\t282\nNEW 1\t10\t\n" });
@@ -79,7 +103,7 @@ try {
 
   await s.restart(); await s.login();
   st = await s.call("GET", "/api/state");
-  assert(st.vsources.length === 4 && st.vsources.find((v: any) => v.name === "SHOW").kind === "virtual" && st.vdests.length === 5 && st.subs["1:0"] === show.id && st.locks[String(vds[2].id)]?.mode === "lock", "virtual config, subscriptions and locks persisted across server restart");
+  assert(st.vsources.length === 6 && st.vsources.find((v: any) => v.name === "SHOW").kind === "virtual" && st.vdests.length === 7 && st.subs["1:0"] === show.id && st.locks[String(vds[2].id)]?.mode === "lock", "virtual config, follows and locks persisted across server restart");
   ws.close();
 } catch (e) { console.error(e); console.log(`\nE2E FAILED after ${pass} checks`); process.exitCode = 1; }
 finally { await s.stop(); }

@@ -46,3 +46,10 @@ aside{width:300px;border-left:1px solid #333;padding:8px;overflow:auto;font-size
 .alert .count{margin-left:6px;background:#555;border-radius:8px;padding:0 6px;font-size:10px}
 .alert details{font-size:10px;color:#aaa}.alert summary{cursor:pointer}
 .credit{font-size:11px;color:#888;margin:4px 0 8px}.credit a{color:#9cf}footer.credit{text-align:center;padding:6px}
+/* Subscriptions (SUB, purple) */
+.cv b.sub,.xc.bussub b.sub{color:#c59cff}
+.xc.bussub{background:#3a1f5560}
+.cv .under,.legend .under{color:#8a8f98;margin:0 4px;font-size:11px}
+.se-list .k.sub{background:#5a2d82;color:#fff}
+.subtag{display:inline-block;font-size:10px;font-weight:700;color:#fff;background:#5a2d82;border-radius:3px;padding:0 4px}
+.xc.sub.bussub{box-shadow:inset 3px 0 0 #9b59d6}

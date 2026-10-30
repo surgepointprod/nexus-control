@@ -40,10 +40,10 @@ try {
   if (await page.isChecked("[data-testid=direct-toggle]") || await page.$("[data-testid=direct-badge]")) throw new Error("direct routing should be off by default");
   await page.check("[data-testid=direct-toggle]"); await page.waitForSelector("[data-testid=direct-badge]");
   await page.reload(); await page.waitForSelector("[data-testid=direct-badge]", { timeout: 8000 });
-  const cr = await page.$eval("[data-testid=footer-credit] a", (a) => [a.textContent, a.getAttribute("href"), a.target, a.rel].join("|"));
+  const cr = await page.$eval("[data-testid=footer-credit] a", (a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")].join("|"));
   if (cr !== "Surge Point Productions|https://www.surgepointproductions.com|_blank|noopener") throw new Error("credit link: " + cr);
   ok("footer credit 'Nexus Control by Surge Point Productions' links out in a new tab (rel=noopener)");
-  ok("preset mode is the default; Direct routing toggle shows a red badge and is remembered after reload (localStorage)");
+  ok("pending mode is the default; Direct routing toggle shows a red badge and is remembered after reload (localStorage)");
 
   await page.click(cellSel(VD[0], 0)); await page.keyboard.type("s"); await page.waitForSelector(".se input"); await page.keyboard.type("rc 01", { delay: 10 });
   const hi = await page.textContent(".se-list li.hi");
@@ -56,14 +56,14 @@ try {
 
   await typeInto(page, VD[1], 2, "SRC 007");
   await waitFor(() => s.sim.xpt[2][1] === 6, 3000, "A2 route");
-  ok("typing a virtual source in an A2 cell routes just that level");
+  ok("typing a virtual in an A2 cell routes just that level");
 
   await typeInto(page, VD[2], "all", "cam1");
   await waitFor(() => s.sim.xpt[0][2] === 2 && s.sim.xpt[1][2] === 2 && s.sim.xpt[3][2] === 3, 3000, "all levels vs");
   st = await s.call("GET", "/api/state");
   if (st.subs["2:0"] !== cam.id || st.subs["2:3"] !== cam.id || st.subs["2:2"] !== undefined) throw new Error("subs wrong");
   await page.waitForSelector(`${cellSel(VD[2], 0)}.sub`);
-  ok("All-levels column routes + subscribes every level both sides map; cells show the virtual source");
+  ok("All-levels column routes + subscribes every level both sides map; cells show the virtual");
 
   await typeInto(page, VD[4], "all", "SRC 012");
   await page.waitForFunction(() => /skipped 1: A2 \(DST 005 has no A2 destination\)/.test(document.querySelector("[data-testid=msg]")?.textContent ?? ""));
@@ -107,7 +107,7 @@ try {
   s.sim.externalRoute(0, 8, 33);
   await page.waitForSelector(`${cellSel(VD[8], 0)}.unmapped`);
   if (!/#34/.test((await page.textContent(cellSel(VD[8], 0))) ?? "")) throw new Error("unmapped text");
-  ok("physical source with no virtual source shows as #34, marked unmapped");
+  ok("physical source with no virtual shows as #34, marked unmapped");
 
   // multi-select V..A1 on dests 5..7 then fill down from dest 5
   await typeInto(page, VD[5], 0, "SRC 020"); await typeInto(page, VD[5], 1, "SRC 019");
@@ -125,15 +125,15 @@ try {
   await page.evaluate(() => { const dt = new DataTransfer(); dt.setData("text/plain", "SRC 015\tCAM1\nSRC 016\tSRC 017\n"); document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt })); });
   await waitFor(() => s.sim.xpt[0][10] === 14 && s.sim.xpt[1][10] === 2 && s.sim.xpt[0][11] === 15 && s.sim.xpt[1][11] === 16, 3000, "paste");
   st = await s.call("GET", "/api/state"); if (st.subs["10:1"] !== cam.id) throw new Error("paste VS sub");
-  ok("paste of a 2×2 TSV block routed virtual sources level by level");
+  ok("paste of a 2×2 TSV block routed virtuals level by level");
 
   await page.uncheck("[data-testid=direct-toggle]");
   await typeInto(page, VD[12], 0, "SRC 004");
   await page.waitForSelector(`${cellSel(VD[12], 0)}.preset`);
-  if (s.sim.xpt[0][12] === 3) throw new Error("preset routed early");
+  if (s.sim.xpt[0][12] === 3) throw new Error("pending routed early");
   await page.keyboard.press("Control+Enter");
-  await waitFor(() => s.sim.xpt[0][12] === 3, 3000, "preset take");
-  ok("preset mode: entry shows as preset, routes only on TAKE (Ctrl+Enter)");
+  await waitFor(() => s.sim.xpt[0][12] === 3, 3000, "pending take");
+  ok("pending mode: entry shows as pending (yellow), routes only on TAKE (Ctrl+Enter)");
   await page.check("[data-testid=direct-toggle]");
 
   await s.call("PUT", `/api/locks/${VD[14]}`, { mode: "lock" });
@@ -169,7 +169,7 @@ try {
   await page.waitForFunction(() => /1 created, 1 updated/.test(document.querySelector("[data-testid=msg]")?.textContent ?? ""));
   ok("CSV import (merge) from the toolbar: 1 created, 1 updated");
 
-  // ---- Configuration: Virtual Sources (combinations of sources by name)
+  // ---- Configuration: Virtuals (combinations of sources by name)
   await page.click("[data-testid=tab-virtuals]");
   const VG = "cfg-virtuals";
   await page.waitForSelector(`[data-testid=${VG}] .ag-row[row-id="-1"]`);
@@ -179,17 +179,58 @@ try {
   st = await s.call("GET", "/api/state");
   const pgm = st.vsources.find((v: any) => v.name === "PGM"), gfx = st.vsources.find((v: any) => v.name === "GFX 1");
   if (pgm.kind !== "virtual" || pgm.levels[0].id !== cam.id || pgm.levels[2].id !== gfx.id || pgm.levels[2].level !== 1) throw new Error("paste content " + JSON.stringify(pgm));
-  ok("Virtual Sources grid: PGM built from source names (V/A1 = CAM1, A2 = GFX 1.A1 level override)");
+  ok("Virtuals grid: PGM built from source names (V/A1 = CAM1, A2 = GFX 1.A1 level override)");
   await typeInto(page, pgm.id, 3, "40", "Enter", VG);
   await page.waitForSelector(`${cellSel(pgm.id, 3, VG)}.err`);
-  ok("Virtual Sources grid: Ultrix numbers rejected (type a source name)");
+  ok("Virtuals grid: Ultrix numbers rejected (type a source name)");
   await page.click(cellSel(pgm.id, 4, VG)); await page.keyboard.type("gfx");
   await page.waitForSelector(".se-list li .k.src", { timeout: 3000 }); await page.keyboard.press("Escape");
   ok("type-ahead lists logical sources with a SRC badge");
   const [dl] = await Promise.all([page.waitForEvent("download"), page.click("[data-testid=cfg-export]")]);
   const exported = fs.readFileSync(await dl.path(), "utf8");
   if (!/^name,V,A1/.test(exported) || !/PGM,CAM1,CAM1,GFX 1\.A1/.test(exported)) throw new Error("export " + exported.slice(0, 200));
-  ok("Virtual Sources CSV export uses source names (NAME.LEVEL for overrides)");
+  ok("Virtuals CSV export uses source names (NAME.LEVEL for overrides)");
+
+  // ---- Configuration: Subscriptions (logical buses)
+  if (!/^Virtuals \(\d+\)$/.test((await page.textContent("[data-testid=tab-virtuals]"))!.trim())) throw new Error("Virtuals tab label");
+  await page.click("[data-testid=tab-subs]");
+  const SG = "cfg-subs";
+  await page.waitForSelector(`[data-testid=${SG}] .ag-row[row-id="-1"]`);
+  await page.click(cellSel(-1, "name", SG)); await page.waitForSelector(`${cellSel(-1, "name", SG)}.ag-cell-focus`); await page.waitForTimeout(150);
+  await page.evaluate(() => { const dt = new DataTransfer(); dt.setData("text/plain", "PGM BUS\tmain programme\tall\n"); document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt })); });
+  await waitFor(async () => (await s.call("GET", "/api/state")).vsources.some((v: any) => v.name === "PGM BUS"), 3000, "paste sub");
+  st = await s.call("GET", "/api/state");
+  const pbus = st.vsources.find((v: any) => v.name === "PGM BUS");
+  if (pbus.kind !== "bus" || pbus.description !== "main programme" || pbus.carries.length !== 17) throw new Error("sub " + JSON.stringify(pbus));
+  ok("Subscriptions page: pasted row creates PGM BUS (description, carries all 17 levels); tab shows the count");
+  await page.click("[data-testid=tab-grid]");
+  await page.waitForSelector(`[data-testid=routing-grid] .ag-row[row-id="${-pbus.id}"] .subtag`);
+  await page.click(cellSel(VD[9], "all")); await page.keyboard.type("p"); await page.waitForSelector(".se input"); await page.keyboard.type("gm bu", { delay: 10 }); await page.waitForTimeout(80);
+  await page.waitForSelector(".se-list li .k.sub", { timeout: 3000 });
+  if ((await page.textContent(".se-list li .k.sub"))!.trim() !== "SUB") throw new Error("SUB badge");
+  await page.keyboard.press("Enter");
+  await waitFor(async () => (await s.call("GET", "/api/state")).subs[`9:0`] === pbus.id, 3000, "follow sub").catch(async (e) => { console.log("MSG", await msg(page), await page.isChecked("[data-testid=direct-toggle]"), JSON.stringify((await s.call("GET", "/api/state")).subs)); throw e; });
+  ok("subscription offered in type-ahead with a purple SUB badge; DST 010 now follows it");
+  await typeInto(page, -pbus.id, "all", "CAM1");
+  const camNow = (await s.call("GET", "/api/state")).vsources.find((v: any) => v.name === "CAM1");
+  await waitFor(() => [0, 1, 3].every((l) => s.sim.xpt[l][9] === camNow.levels[l].port), 3000, "route into sub").catch(async (e) => { console.log("MSG", await msg(page)); throw e; });
+  await page.waitForFunction(([sel]) => { const c = document.querySelector(sel); return !!c && /PGM BUS/.test(c.textContent ?? "") && /CAM1/.test(c.querySelector(".under")?.textContent ?? ""); }, [cellSel(VD[9], 0)], { timeout: 3000 });
+  await page.waitForSelector(`${cellSel(-pbus.id, 0)} b.src`);
+  ok("routing CAM1 into the SUB row reroutes the follower; tally shows PGM BUS with CAM1 in grey; SUB row shows what is routed in");
+  await page.click(cellSel(VD[10], "all")); await page.keyboard.type("p"); await page.waitForSelector(".se input"); await page.keyboard.type("gm", { delay: 10 });
+  await page.waitForSelector(".se-list li .k.vs", { timeout: 3000 });
+  if ((await page.textContent(".se-list li .k.vs"))!.trim() !== "VIRT") throw new Error("VIRT badge");
+  await page.keyboard.press("Escape");
+  ok("virtuals carry a VIRT badge in type-ahead");
+  await page.click("[data-testid=tab-subs]");
+  let warned = "";
+  const onDlg = (d: any) => { if (/in use/.test(d.message())) warned = d.message(); d.accept(); };
+  page.on("dialog", onDlg);
+  await page.click(`[data-testid=${SG}] .ag-row[row-id="${pbus.id}"] [data-testid=sub-del]`);
+  await waitFor(async () => !(await s.call("GET", "/api/state")).vsources.some((v: any) => v.id === pbus.id), 3000, "sub deleted");
+  page.off("dialog", onDlg);
+  if (!/in use: followed by .*DST 010/.test(warned)) throw new Error("no in-use warning: " + warned);
+  ok("deleting a subscription in use warns (followed by DST 010) before forcing");
 
   // ---- Configuration: destinations
   await page.click("[data-testid=tab-dests]");

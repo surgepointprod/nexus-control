@@ -1,20 +1,25 @@
 // Pure helpers for the Magnum-style grid: name resolution, type-ahead, paste parsing and batching cell entries into takes.
 export type Target = { t: "p"; port: number } | { t: "v"; id: number; level?: number };
 /** kind "source" = logical source (levels are Ultrix numbers); "virtual" = combination of other sources by name. */
-export interface VSource { id: number; name: string; kind?: "source" | "virtual"; levels: Record<number, Target> }
-export type CfgKind = "sources" | "dests" | "virtuals";
+export interface VSource { id: number; name: string; kind?: "source" | "virtual" | "bus"; levels: Record<number, Target>; description?: string; carries?: number[] }
+export type CfgKind = "sources" | "dests" | "virtuals" | "subs";
+const isBus = (v: VSource) => v.kind === "bus";
+/** badge kind: SRC (source), VIRT (virtual), SUB (subscription) */
+export const badgeKind = (v?: VSource): "src" | "vs" | "sub" => v?.kind === "virtual" ? "vs" : v?.kind === "bus" ? "sub" : "src";
+export const BADGE = { src: "SRC", vs: "VIRT", sub: "SUB" } as const;
 const isVirtual = (v: VSource) => v.kind === "virtual";
 export interface VDest { id: number; name: string; levels: Record<number, number> }
 export interface NameState { vsources: VSource[]; levels: string[]; vdests?: VDest[]; size?: { sources: number; dests: number } }
 export type Col = "all" | "name" | number; // "all" = all-levels column, "name" = the name column on configuration grids
-/** dest is the row key: a virtual destination id on the routing grid, a virtual source/dest id on configuration grids */
+/** dest is the row key: a virtual destination id on the routing grid, a virtual/dest id on configuration grids */
 export interface Entry { dest: number; col: Col; text: string }
-export interface Take { vdest: number; vsource: number; levels?: number[] }
-export interface Suggestion { label: string; kind: "src" | "vs"; target: Target }
+/** vdest for a destination row; bus for a Subscription row (routing grid rows for subscriptions use key = -id) */
+export interface Take { vdest?: number; bus?: number; vsource: number; levels?: number[] }
+export interface Suggestion { label: string; kind: "src" | "vs" | "sub"; target: Target }
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
 
-/** Sources and Virtual Sources can be routed by name; raw Ultrix numbers are mapped to Sources on the configuration page. */
+/** Sources and Virtuals can be routed by name; raw Ultrix numbers are mapped to Sources on the configuration page. */
 export function resolveName(text: string, st: NameState): { ok: true; target: Target; label: string } | { ok: false; error: string } {
   const q = norm(text);
   if (!q) return { ok: false, error: "empty source name" };
@@ -27,29 +32,29 @@ export function resolveName(text: string, st: NameState): { ok: true; target: Ta
   return { ok: false, error: `unknown source "${text.trim()}"` + (s.length ? ` — did you mean ${s.join(", ")}?` : "") };
 }
 
-/** Type-ahead over sources (kind "src") and virtual sources ("vs"); prefix matches first, then word-prefix, then substring. */
+/** Type-ahead over sources (kind "src") and virtuals ("vs"); prefix matches first, then word-prefix, then substring. */
 export function suggest(text: string, st: NameState, limit = 8, exclude?: number): Suggestion[] {
   const q = norm(text).replace(/^@/, "");
-  const all: Suggestion[] = st.vsources.filter((v) => v.id !== exclude).map((v) => ({ label: v.name, kind: isVirtual(v) ? "vs" as const : "src" as const, target: { t: "v", id: v.id } as Target }));
+  const all: Suggestion[] = st.vsources.filter((v) => v.id !== exclude).map((v) => ({ label: v.name, kind: badgeKind(v), target: { t: "v", id: v.id } as Target }));
   if (!q) return all.slice(0, limit);
   const score = (l: string) => { const n = norm(l); if (n === q) return 0; if (n.startsWith(q)) return 1; if (n.split(" ").some((w) => w.startsWith(q))) return 2; if (n.replace(/ /g, "").includes(q.replace(/ /g, ""))) return 3; return 9; };
   return all.map((s) => [score(s.label), s] as const).filter(([sc]) => sc < 9).sort((a, b) => a[0] - b[0]).slice(0, limit).map(([, s]) => s);
 }
 
-/** Physical source a virtual source delivers on a level (follows VS→VS references), or undefined. */
+/** Physical source a virtual delivers on a level (follows VS→VS references), or undefined. */
 export function resolvePort(st: NameState, id: number, level: number, seen = new Set<string>()): number | undefined {
   const k = `${id}:${level}`; if (seen.has(k) || seen.size > 16) return undefined; seen.add(k);
   const t = st.vsources.find((v) => v.id === id)?.levels[level];
   return !t ? undefined : t.t === "p" ? t.port : resolvePort(st, t.id, t.level ?? level, seen);
 }
 
-/** Tally → name (when the destination isn't subscribed to a virtual source): the logical Source mapped to that Ultrix
- *  source on that level (lowest id wins), else a virtual source that reaches it, else the raw 1-based number flagged unmapped. */
+/** Tally → name (when the destination isn't subscribed to a virtual): the logical Source mapped to that Ultrix
+ *  source on that level (lowest id wins), else a virtual that reaches it, else the raw 1-based number flagged unmapped. */
 export function reverseName(st: NameState, level: number, port: number): { name: string; unmapped: boolean; id?: number } {
   if (port < 0) return { name: "—", unmapped: false };
   const vs = [...st.vsources].sort((a, b) => a.id - b.id);
   const direct = vs.find((v) => { const t = v.levels[level]; return !isVirtual(v) && t?.t === "p" && t.port === port; });
-  const via = direct ?? vs.find((v) => resolvePort(st, v.id, level) === port);
+  const via = direct ?? vs.find((v) => !isBus(v) && resolvePort(st, v.id, level) === port);
   return via ? { name: via.name, unmapped: false, id: via.id } : { name: `#${port + 1}`, unmapped: true };
 }
 
@@ -63,19 +68,19 @@ export function splitRef(text: string, st: NameState): { vs?: VSource; level?: n
 }
 
 /** Parse a configuration cell. Sources: 1-based Ultrix source number. Destinations: Ultrix destination number.
- *  Virtual sources: a source / virtual source name, optionally NAME.LEVEL to take another level of it. */
+ *  Virtuals: a source / virtual name, optionally NAME.LEVEL to take another level of it. */
 export function parseConfigCell(kind: CfgKind, text: string, st: NameState, selfId?: number): { ok: true; value: string } | { ok: false; error: string } {
   const v = text.trim(); if (!v) return { ok: true, value: "" };
   if (kind === "virtuals") {
     if (/^#?\d+$/.test(v)) return { ok: false, error: `type a source name, not an Ultrix number (map ${v.replace("#", "")} under Sources)` };
     const r = splitRef(v, st);
     if (!r.vs) { const s = suggest(r.name, st, 3, selfId).map((x) => x.label); return { ok: false, error: `unknown source "${r.name}"` + (s.length ? ` — did you mean ${s.join(", ")}?` : "") }; }
-    if (r.vs.id === selfId) return { ok: false, error: "a virtual source cannot follow itself" };
+    if (r.vs.id === selfId) return { ok: false, error: "a virtual cannot follow itself" };
     return { ok: true, value: r.vs.name + (r.level !== undefined ? `.${st.levels[r.level]}` : "") };
   }
   const max = kind === "dests" ? st.size?.dests : st.size?.sources;
   if (/^\d+$/.test(v)) { const n = +v; return n >= 1 && (!max || n <= max) ? { ok: true, value: String(n) } : { ok: false, error: `${kind === "dests" ? "destination" : "source"} ${n} out of range (1–${max})` }; }
-  return { ok: false, error: kind === "dests" ? `"${v}" is not a destination number` : `"${v}" is not an Ultrix source number — combinations of other sources go under Virtual Sources` };
+  return { ok: false, error: kind === "dests" ? `"${v}" is not a destination number` : `"${v}" is not an Ultrix source number — combinations of other sources go under Virtuals` };
 }
 
 export function parseClipboard(text: string): string[][] {
@@ -95,11 +100,24 @@ export function planTakes(entries: Entry[], st: NameState): { ok: true; takes: T
     const r = resolveName(e.text, st);
     if (!r.ok) { errors.push({ entry: e, error: r.error }); continue; }
     const vsId = (r.target as { id: number }).id;
+    const src = st.vsources.find((v) => v.id === vsId)!;
+    const hasLevel = (l: number) => !!src.levels[l] || (isBus(src) && !!src.carries?.includes(l));
+    if (e.dest < 0) { // a Subscription row
+      const bus = st.vsources.find((v) => v.id === -e.dest);
+      if (!bus) continue;
+      if (vsId === bus.id) { errors.push({ entry: e, error: `${bus.name} cannot be routed into itself` }); continue; }
+      if (typeof e.col === "number" && !bus.carries?.includes(e.col)) { errors.push({ entry: e, error: `${bus.name} does not carry ${st.levels[e.col]}` }); continue; }
+      if (typeof e.col === "number" && !hasLevel(e.col)) { errors.push({ entry: e, error: `${r.label} has no ${st.levels[e.col]} source` }); continue; }
+      const k = `bus${bus.id}|${e.col === "all" ? "all" : "lv"}|${vsId}`;
+      if (e.col === "all") { takes.set(k, { bus: bus.id, vsource: vsId }); continue; }
+      if (typeof e.col !== "number") continue;
+      const t = takes.get(k) ?? { bus: bus.id, vsource: vsId, levels: [] }; if (!t.levels!.includes(e.col)) t.levels!.push(e.col); takes.set(k, t); continue;
+    }
     if (e.col === "all") { takes.set(`${e.dest}|all|${vsId}`, { vdest: e.dest, vsource: vsId }); continue; }
     if (typeof e.col !== "number") continue;
     const vd = st.vdests?.find((v) => v.id === e.dest);
     if (vd && vd.levels[e.col] === undefined) { errors.push({ entry: e, error: `${vd.name} has no ${st.levels[e.col]} destination` }); continue; }
-    if (!st.vsources.find((v) => v.id === vsId)!.levels[e.col]) { errors.push({ entry: e, error: `${r.label} has no ${st.levels[e.col]} source` }); continue; }
+    if (!hasLevel(e.col)) { errors.push({ entry: e, error: `${r.label} has no ${st.levels[e.col]} source` }); continue; }
     const k = `${e.dest}|lv|${vsId}`;
     const t = takes.get(k) ?? { vdest: e.dest, vsource: vsId, levels: [] };
     if (!t.levels!.includes(e.col)) t.levels!.push(e.col);

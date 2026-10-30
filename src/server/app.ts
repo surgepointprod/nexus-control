@@ -8,7 +8,7 @@ import { Store } from "../engine/store.js";
 import { Swp08Driver } from "../swp08/driver.js";
 import { UltrixSimulator } from "../sim/simulator.js";
 import { Auth } from "./auth.js";
-import { importCsv, importRows, toCsv, Kind } from "../engine/csv.js";
+import { importCsv, importRows, toCsv, Kind, subsToCsv, importSubs, importSubsCsv } from "../engine/csv.js";
 
 export interface AppConfig {
   routerHost: string; routerPort: number; sources: number; dests: number; levels: number;
@@ -95,7 +95,8 @@ export async function buildApp(cfg: AppConfig) {
   const id = (req: any) => +(req.params as any).id;
   app.post("/api/take", async (req) => {
     const b = req.body as any;
-    if (!Number.isInteger(b?.vdest) || !Number.isInteger(b?.vsource)) throw new Error("body must be {vdest, vsource, levels?}");
+    if (Number.isInteger(b?.bus) && Number.isInteger(b?.vsource)) return engine.routeToSubscription(b.bus, b.vsource, b.levels, user(req) + (b.panel ? `@${b.panel}` : ""));
+    if (!Number.isInteger(b?.vdest) || !Number.isInteger(b?.vsource)) throw new Error("body must be {vdest | bus, vsource, levels?}");
     return engine.takeV(b.vdest, b.vsource, b.levels, user(req) + (b.panel ? `@${b.panel}` : ""));
   });
   // virtual sources: levels map to {t:'p',port} (physical, 0-based) or {t:'v',id} (follows another virtual source)
@@ -103,14 +104,22 @@ export async function buildApp(cfg: AppConfig) {
     const b = req.body as any; const levels: Record<number, Target> = {};
     if (!String(b.name ?? "").trim()) throw new Error("name required");
     for (const [l, t] of Object.entries(b.levels ?? {})) levels[+l] = parseTarget(t);
+    if (b.kind === "bus") return engine.createSubscription(String(b.name).trim(), { description: b.description, carries: b.carries }, user(req));
     return engine.createVSource(String(b.name).trim(), levels, user(req), b.kind === "virtual" ? "virtual" : b.kind === "source" ? "source" : undefined);
   });
   app.patch("/api/vsources/:id", async (req) => {
-    const n = String((req.body as any).name ?? "").trim(); if (!n) throw new Error("name required");
+    const b = req.body as any;
+    if (b.description !== undefined || b.carries !== undefined) engine.updateSubscription(id(req), { description: b.description, carries: b.carries }, user(req));
+    if (b.name === undefined) return { ok: true };
+    const n = String(b.name ?? "").trim(); if (!n) throw new Error("name required");
     if ([...engine.vsources.values()].some((v) => v.id !== id(req) && v.name.toLowerCase() === n.toLowerCase())) throw new Error(`name "${n}" exists`);
     engine.renameVSource(id(req), n); return { ok: true };
   });
-  app.delete("/api/vsources/:id", async (req) => { engine.deleteVSource(id(req), user(req)); return { ok: true }; });
+  app.get("/api/vsources/:id/usage", async (req) => engine.usage(id(req)));
+  app.delete("/api/vsources/:id", async (req, reply) => {
+    try { engine.deleteVSource(id(req), user(req), (req.query as any)?.force === "1"); return { ok: true }; }
+    catch (e: any) { if (e.inUse) { reply.code(409); return { error: e.message, inUse: e.inUse }; } throw e; }
+  });
   app.put("/api/vsources/:id/levels/:level", async (req) => {
     const p = req.params as any; const b = req.body as any;
     return engine.repoint(+p.id, +p.level, b?.target ? parseTarget(b.target) : null, user(req));
@@ -128,7 +137,7 @@ export async function buildApp(cfg: AppConfig) {
     engine.setVDestLevel(+p.id, +p.level, d === null || d === undefined ? null : Number(d), user(req)); return { ok: true };
   });
   // configuration: router size, CSV, bulk
-  const kind = (req: any): Kind => { const k = (req.params as any).kind; if (k !== "sources" && k !== "dests" && k !== "virtuals") throw new Error("kind must be sources|dests|virtuals"); return k; };
+  const kind = (req: any): Kind | "subs" => { const k = (req.params as any).kind; if (k !== "sources" && k !== "dests" && k !== "virtuals" && k !== "subs") throw new Error("kind must be sources|dests|virtuals|subs"); return k; };
   app.get("/api/config/size", async () => ({ ...engine.size, matrix: engine.matrix }));
   app.put("/api/config/size", async (req) => {
     const b = req.body as any; engine.setSize({ sources: +b.sources, dests: +b.dests, matrix: b.matrix === undefined ? undefined : +b.matrix }, user(req));
@@ -139,26 +148,27 @@ export async function buildApp(cfg: AppConfig) {
   app.get("/api/config/:kind/csv", async (req, reply) => {
     const k = kind(req);
     reply.header("content-type", "text/csv; charset=utf-8").header("content-disposition", `attachment; filename="surge-${k}.csv"`);
-    return toCsv(engine, k);
+    return k === "subs" ? subsToCsv(engine) : toCsv(engine, k);
   });
   app.post("/api/config/:kind/import", async (req, reply) => {
-    const b = req.body as any; const r = importCsv(engine, kind(req), String(b?.csv ?? ""), { replace: !!b?.replace, actor: user(req) });
+    const b = req.body as any, k = kind(req); const r = k === "subs" ? importSubsCsv(engine, String(b?.csv ?? ""), { replace: !!b?.replace, actor: user(req) }) : importCsv(engine, k, String(b?.csv ?? ""), { replace: !!b?.replace, actor: user(req) });
     if (!r.ok) reply.code(400); return r;
   });
   app.post("/api/config/:kind/bulk", async (req, reply) => {
-    const b = req.body as any; const r = importRows(engine, kind(req), b?.rows ?? [], { replace: false, actor: user(req) });
+    const b = req.body as any, k = kind(req); const r = k === "subs" ? importSubs(engine, b?.rows ?? [], { actor: user(req) }) : importRows(engine, k, b?.rows ?? [], { replace: false, actor: user(req) });
     if (!r.ok) reply.code(400); return r;
   });
   /** Create 1:1 virtual entries (e.g. "SRC 001" → source 1 on every level) for physical ports not already used. */
   app.post("/api/config/:kind/generate", async (req) => {
-    const k = kind(req), b = (req.body ?? {}) as any; if (k === "virtuals") throw new Error("generate 1:1 applies to sources and destinations");
+    const k = kind(req), b = (req.body ?? {}) as any; if (k === "virtuals" || k === "subs") throw new Error("generate 1:1 applies to sources and destinations");
     const n = Math.min(+(b.count ?? (k === "dests" ? engine.size.dests : engine.size.sources)), k === "dests" ? engine.size.dests : engine.size.sources);
     const prefix = String(b.prefix ?? (k === "dests" ? "DST" : "SRC")); const pad = String(n).length < 3 ? 3 : String(n).length;
     const rows = []; const have = new Set([...(k === "dests" ? engine.vdests : engine.vsources).values()].map((v) => v.name.toLowerCase()));
     for (let i = 0; i < n; i++) { const name = `${prefix} ${String(i + 1).padStart(pad, "0")}`; if (!have.has(name.toLowerCase())) rows.push({ name, levels: Object.fromEntries(engine.levels.map((_, l) => [l, String(i + 1)])) }); }
     return importRows(engine, k, rows, { actor: user(req) });
   });
-  app.delete("/api/subscriptions/:dest/:level", async (req) => { const p = req.params as any; engine.unsubscribe(+p.dest, +p.level, (req as any).user); return { ok: true }; });
+  // a destination level following a source ("follow"); /api/subscriptions/… is the old name, kept for compatibility
+  for (const p of ["/api/follows/:dest/:level", "/api/subscriptions/:dest/:level"]) app.delete(p, async (req) => { const p = req.params as any; engine.unsubscribe(+p.dest, +p.level, (req as any).user); return { ok: true }; });
   app.post("/api/divergence/:dest/:level", async (req) => {
     const p = req.params as any; engine.resolveDivergence(+p.dest, +p.level, (req.body as any)?.action === "release" ? "release" : "reassert", (req as any).user); return { ok: true };
   });

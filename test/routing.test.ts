@@ -35,7 +35,7 @@ describe("grid name resolution", () => {
   });
   it("validates configuration cells", () => {
     expect(parseConfigCell("sources", "12", st)).toEqual({ ok: true, value: "12" });
-    expect((parseConfigCell("sources", "cam 1", st) as any).error).toMatch(/Virtual Sources/);
+    expect((parseConfigCell("sources", "cam 1", st) as any).error).toMatch(/Virtuals/);
     expect(parseConfigCell("virtuals", "cam 1", st, 7)).toEqual({ ok: true, value: "CAM 1" });
     expect(parseConfigCell("virtuals", "mic 1.a1", st, 7)).toEqual({ ok: true, value: "MIC 1.A1" });
     expect((parseConfigCell("virtuals", "12", st, 7) as any).error).toMatch(/source name/);

@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState, forwardRef } from "react";
 import { AgGridReact, CustomCellEditorProps } from "ag-grid-react";
 import { themeQuartz, colorSchemeDark, ColDef, GridApi } from "ag-grid-community";
-import { Col, Entry, NameState, suggest, parseClipboard, pasteEntries, fillDown, Suggestion } from "./routing";
+import { BADGE, Col, Entry, NameState, suggest, parseClipboard, pasteEntries, fillDown, Suggestion } from "./routing";
 
 export const theme = themeQuartz.withPart(colorSchemeDark).withParams({ fontSize: 12, rowHeight: 28, headerHeight: 30, spacing: 4 });
 
-export interface CellView { text: string; value?: string; sub?: string; subKind?: "src" | "vs"; title?: string; diverged?: boolean; pending?: boolean; lock?: "lock" | "protect"; muted?: boolean; unmapped?: boolean; nolvl?: boolean; port?: string }
+export interface CellView { text: string; value?: string; sub?: string; subKind?: "src" | "vs" | "sub"; under?: string; title?: string; diverged?: boolean; pending?: boolean; lock?: "lock" | "protect"; muted?: boolean; unmapped?: boolean; nolvl?: boolean; port?: string }
 export interface GridCol { id: Col; header: string; pinned?: boolean; width?: number; editable?: boolean; suggest?: boolean; placeholder?: string }
 export const ck = (row: number, col: Col) => `${row}|${col}`;
 
-/** Type-ahead cell editor: suggestions for physical + virtual sources; Enter accepts the highlighted match. */
+/** Type-ahead cell editor: suggestions for physical + virtuals; Enter accepts the highlighted match. */
 const SourceEditor = forwardRef((p: CustomCellEditorProps & { names: NameState; exclude?: string; noSuggest?: boolean; placeholder?: string; commit: (text: string) => void }, _ref) => {
   const start = p.eventKey && p.eventKey.length === 1 ? p.eventKey : p.eventKey === "Backspace" || p.eventKey === "Delete" ? "" : String(p.initialValue ?? "");
   const [text, setText] = useState(start);
@@ -35,7 +35,7 @@ const SourceEditor = forwardRef((p: CustomCellEditorProps & { names: NameState; 
         if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); setHi(Math.max(cur - 1, -1)); }
       }} />
     {sugg.length > 0 && <ul className="se-list">{sugg.map((s, i) => <li key={s.kind + s.label} className={i === cur ? "hi" : ""} onMouseDown={(e) => { e.preventDefault(); pick(s); }}>
-      <span className={`k ${s.kind}`}>{s.kind === "vs" ? "VS" : "SRC"}</span>{s.label}</li>)}</ul>}
+      <span className={`k ${s.kind}`}>{BADGE[s.kind]}</span>{s.label}</li>)}</ul>}
   </div>;
 });
 
@@ -103,15 +103,15 @@ export function SpreadGrid(props: Props) {
       valueSetter: () => false, // commits happen in SourceEditor (see above)
       cellClass: (p) => {
         const v = cell(p.data.key, c.id), k = ck(p.data.key, c.id);
-        return ["xc", v.sub ? (v.subKind === "src" ? "sub srcsub" : "sub") : "", v.diverged ? "div" : "", v.pending ? "pend" : "", v.lock ? "lock" : "", v.muted ? "muted" : "", v.unmapped ? "unmapped" : "", v.nolvl ? "nolvl" : "", c.id === "name" ? "namecol" : "",
+        return ["xc", v.sub ? (v.subKind === "src" ? "sub srcsub" : v.subKind === "sub" ? "sub bussub" : "sub") : "", v.diverged ? "div" : "", v.pending ? "pend" : "", v.lock ? "lock" : "", v.muted ? "muted" : "", v.unmapped ? "unmapped" : "", v.nolvl ? "nolvl" : "", c.id === "name" ? "namecol" : "",
           presets.has(k) ? "preset" : "", errors.has(k) ? "err" : "", inSel(p.rowIndex!, c.id) ? "sel" : "", c.id === "all" ? "allcol" : ""].filter(Boolean);
       },
-      tooltipValueGetter: (p) => { const k = ck(p.data.key, c.id); return errors.get(k) ?? (presets.has(k) ? `preset: ${presets.get(k)}` : cell(p.data.key, c.id).title); },
+      tooltipValueGetter: (p) => { const k = ck(p.data.key, c.id); return errors.get(k) ?? (presets.has(k) ? `pending: ${presets.get(k)}` : cell(p.data.key, c.id).title); },
       cellRenderer: (p: any) => {
         const k = ck(p.data.key, c.id), v = cell(p.data.key, c.id), pre = presets.get(k);
         return <span className="cv" data-cell={k}>
-          {pre !== undefined ? <><b className="pre">{pre}</b><s className="phys">{v.text}</s></> : v.sub ? <><b className={v.subKind === "src" ? "src" : "vs"}>{v.sub}</b><span className="phys">{v.text}</span></> : <><span>{v.text}</span>{v.port && <span className="phys">{v.port}</span>}</>}
-          <span className="badges">{v.pending && <i title="pending">⏳</i>}{v.diverged && <i className="b-div" title="diverged">!</i>}{v.lock && <i className="b-lock" title={v.lock}>{v.lock === "lock" ? "🔒" : "P"}</i>}</span>
+          {pre !== undefined ? <><b className="pre">{pre}</b><s className="phys">{v.text}</s></> : v.sub ? <><b className={v.subKind ?? "vs"}>{v.sub}</b>{v.under && <span className="under">{v.under}</span>}<span className="phys">{v.text}</span></> : <><span>{v.text}</span>{v.port && <span className="phys">{v.port}</span>}</>}
+          <span className="badges">{v.pending && <i title="confirming">⏳</i>}{v.diverged && <i className="b-div" title="diverged">!</i>}{v.lock && <i className="b-lock" title={v.lock}>{v.lock === "lock" ? "🔒" : "P"}</i>}</span>
         </span>;
       },
     })),

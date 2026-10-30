@@ -1,7 +1,7 @@
 // CSV import/export for the configuration tables. Format (header required):
 //   name,V,A1,…,A16
 // Sources (logical): each cell a physical Ultrix source number (1-based) or blank.
-// Virtual sources (combinations): each cell a source / virtual source NAME, optionally NAME.LEVEL (e.g. MIC3.A1) to take a
+// Virtuals (combinations): each cell a source / virtual NAME, optionally NAME.LEVEL (e.g. MIC3.A1) to take a
 //   different level of it; blank = level not provided. Destinations: Ultrix destination number (1-based) or blank.
 // Comma, semicolon or tab separated.
 import { Engine, Target, VSource } from "./engine.js";
@@ -54,22 +54,22 @@ export function importRows(e: Engine, kind: Kind, rows: ImportRow[], opts: { rep
   const names = new Map<string, number>();
   rows.forEach((r, i) => { const n = r.name.trim().toLowerCase(); if (!n) errors.push(`row ${i + 1}: name required`); else if (names.has(n)) errors.push(`row ${i + 1}: duplicate name "${r.name}"`); else names.set(n, i); });
   const existing = new Map(poolOf(e, kind).map((v) => [v.name.toLowerCase(), v.id]));
-  // names are unique across Sources and Virtual Sources
+  // names are unique across Sources and Virtuals
   const allSrc = new Map([...e.vsources.values()].map((v) => [v.name.toLowerCase(), v.id]));
-  if (kind !== "dests") rows.forEach((r, i) => { const n = r.name.trim().toLowerCase(); if (allSrc.has(n) && !existing.has(n)) errors.push(`row ${i + 1}: "${r.name}" is already used by a ${kind === "virtuals" ? "source" : "virtual source"} (names are shared)`); });
+  if (kind !== "dests") rows.forEach((r, i) => { const n = r.name.trim().toLowerCase(); if (allSrc.has(n) && !existing.has(n)) errors.push(`row ${i + 1}: "${r.name}" is already used by a ${kind === "virtuals" ? "source" : "virtual"} (names are shared)`); });
   const known = (n: string) => names.has(n.toLowerCase()) || allSrc.has(n.toLowerCase());
   rows.forEach((r, i) => {
     for (const [l, raw] of Object.entries(r.levels)) {
       const v = raw.trim(); if (!v) continue; const L = e.levels[+l];
       if (kind === "virtuals") {
         const ref = splitRef(v, e.levels, known);
-        if (/^\d+$/.test(v)) errors.push(`row ${i + 1} "${r.name}" ${L}: virtual sources take a source name, not an Ultrix number ("${v}") — map numbers under Sources`);
+        if (/^\d+$/.test(v)) errors.push(`row ${i + 1} "${r.name}" ${L}: virtuals take a source name, not an Ultrix number ("${v}") — map numbers under Sources`);
         else if (!known(ref.name)) errors.push(`row ${i + 1} "${r.name}" ${L}: unknown source "${ref.name}"`);
         else if (ref.name.toLowerCase() === r.name.trim().toLowerCase()) errors.push(`row ${i + 1} "${r.name}" ${L}: cannot point at itself`);
       } else if (/^\d+$/.test(v)) {
         const n = +v, max = kind === "dests" ? e.size.dests : e.size.sources;
         if (n < 1 || n > max) errors.push(`row ${i + 1} "${r.name}" ${L}: ${kind === "dests" ? "destination" : "source"} ${n} out of range (1–${max})`);
-      } else errors.push(`row ${i + 1} "${r.name}" ${L}: "${v}" is not ${kind === "dests" ? "a destination" : "an Ultrix source"} number${kind === "sources" ? " (combinations of other sources go under Virtual Sources)" : ""}`);
+      } else errors.push(`row ${i + 1} "${r.name}" ${L}: "${v}" is not ${kind === "dests" ? "a destination" : "an Ultrix source"} number${kind === "sources" ? " (combinations of other sources go under Virtuals)" : ""}`);
     }
   });
   if (opts.replace) for (const [n, id] of existing) if (!names.has(n)) {
@@ -120,4 +120,49 @@ export function importCsv(e: Engine, kind: Kind, text: string, opts: { replace?:
   const bad = head.slice(1).filter((_, i) => cols[i] < 0 && head[i + 1] !== "");
   if (bad.length) return { ok: false as const, errors: [`unknown level column(s): ${bad.join(", ")} (expected ${e.levels.join(", ")})`] };
   return importRows(e, kind, rows.slice(1).map((r) => ({ name: r[0] ?? "", levels: Object.fromEntries(cols.map((l, i) => [l, r[i + 1] ?? ""]).filter(([l]) => (l as number) >= 0)) })), opts);
+}
+
+// ---------- Subscriptions (logical buses): name,description,carries ----------
+// carries: "all" (or blank) = every level, else level names / ranges like "V, A1–A4" (a hyphen works too).
+import { levelRanges } from "./alerts.js";
+export function carriesText(e: Engine, c: number[]) { return c.length === e.levels.length ? "all" : levelRanges(c, e.levels); }
+export function parseCarries(e: Engine, text: string): number[] | string {
+  const t = text.trim(); if (!t || /^all$/i.test(t)) return e.levels.map((_, i) => i);
+  const out: number[] = []; const idx = (n: string) => e.levels.findIndex((x) => x.toLowerCase() === n.trim().toLowerCase());
+  for (const part of t.split(/[,;\s]+(?![–-])/).map((x) => x.trim()).filter(Boolean)) {
+    const m = /^(.+?)\s*[–-]\s*(.+)$/.exec(part);
+    if (m) { const a = idx(m[1]), b = idx(m[2]); if (a < 0 || b < 0 || b < a) return `bad level range "${part}"`; for (let l = a; l <= b; l++) out.push(l); }
+    else { const l = idx(part); if (l < 0) return `unknown level "${part}"`; out.push(l); }
+  }
+  return out;
+}
+export function subsToCsv(e: Engine) {
+  const rows = [...e.vsources.values()].filter((v) => v.kind === "bus").map((v) => [v.name, v.description ?? "", carriesText(e, v.carries!)]);
+  return [["name", "description", "carries"], ...rows].map((r) => r.map(esc).join(",")).join("\n") + "\n";
+}
+export interface SubRow { name: string; description?: string; carries?: string }
+export function importSubs(e: Engine, rows: SubRow[], opts: { replace?: boolean; actor?: string } = {}) {
+  const actor = opts.actor ?? "import", errors: string[] = [], seen = new Set<string>();
+  const parsed = rows.map((r, i) => {
+    const n = r.name.trim(); if (!n) errors.push(`row ${i + 1}: name required`); else if (seen.has(n.toLowerCase())) errors.push(`row ${i + 1}: duplicate name "${n}"`); seen.add(n.toLowerCase());
+    const other = [...e.vsources.values()].find((v) => v.name.toLowerCase() === n.toLowerCase());
+    if (other && other.kind !== "bus") errors.push(`row ${i + 1}: "${n}" is already used by a ${other.kind === "virtual" ? "virtual" : "source"} (names are shared)`);
+    const c = r.carries === undefined ? undefined : parseCarries(e, r.carries); if (typeof c === "string") errors.push(`row ${i + 1} "${n}": ${c}`);
+    if (Array.isArray(c) && !c.length) errors.push(`row ${i + 1} "${n}": carries no levels`);
+    return { n, other, description: r.description, carries: Array.isArray(c) ? c : undefined };
+  });
+  if (errors.length) return { ok: false as const, errors, created: 0, updated: 0, removed: 0, failures: [] as string[] };
+  let created = 0, updated = 0, removed = 0; const failures: string[] = [];
+  for (const p of parsed) {
+    if (p.other) { e.updateSubscription(p.other.id, { description: p.description, carries: p.carries }, actor); updated++; }
+    else { e.createSubscription(p.n, { description: p.description, carries: p.carries }, actor); created++; }
+  }
+  if (opts.replace) for (const v of [...e.vsources.values()]) if (v.kind === "bus" && !seen.has(v.name.toLowerCase())) { try { e.deleteVSource(v.id, actor); removed++; } catch (x: any) { failures.push(`remove ${v.name}: ${x.message}`); } }
+  return { ok: true as const, created, updated, removed, failures };
+}
+export function importSubsCsv(e: Engine, text: string, opts: { replace?: boolean; actor?: string } = {}) {
+  const rows = parseCsv(text); if (!rows.length) return { ok: false as const, errors: ["empty file"], created: 0, updated: 0, removed: 0, failures: [] };
+  const h = rows[0].map((x) => x.trim().toLowerCase()); const ix = (k: string) => h.indexOf(k);
+  if (ix("name") < 0) return { ok: false as const, errors: ['header must include "name" (and optionally description, carries)'], created: 0, updated: 0, removed: 0, failures: [] };
+  return importSubs(e, rows.slice(1).map((r) => ({ name: r[ix("name")] ?? "", description: ix("description") >= 0 ? r[ix("description")] ?? "" : undefined, carries: ix("carries") >= 0 ? r[ix("carries")] ?? "" : undefined })), opts);
 }

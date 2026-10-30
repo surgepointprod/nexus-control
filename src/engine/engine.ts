@@ -5,13 +5,15 @@ import { Store } from "./store.js";
 /** p = a physical Ultrix source number (logical Sources); v = another source by id, optionally taking a different level of it. */
 export type Target = { t: "p"; port: number } | { t: "v"; id: number; level?: number };
 /** kind "source": a logical source — name + per-level Ultrix source ID. kind "virtual": a combination source whose levels
- *  reference other sources/virtual sources by name (e.g. V = CAM1, A1 = MIC3). Both share one id/name space. */
-export type SourceKind = "source" | "virtual";
-export interface VSource { id: number; name: string; kind: SourceKind; levels: Record<number, Target> }
+ *  reference other sources/virtuals by name (e.g. V = CAM1, A1 = MIC3). Both share one id/name space. */
+/** kind "bus": a Magnum-style Subscription — a named logical bus with no physical port. Its levels are set by routing a
+ *  source into it (each level references another source/virtual/subscription), and destinations can follow it. */
+export type SourceKind = "source" | "virtual" | "bus";
+export interface VSource { id: number; name: string; kind: SourceKind; levels: Record<number, Target>; description?: string; carries?: number[] }
 export interface VDest { id: number; name: string; levels: Record<number, number> }
 export interface Lock { mode: "lock" | "protect"; owner: string }
-export interface VTakeResult { routed: { level: number; dest: number; src: number }[]; held: { level: number; reason: string }[]; skipped: { level: number; reason: string }[] }
-export const SCHEMA_VERSION = 3;
+export interface VTakeResult { followed?: { level: number; dest: number }[]; routed: { level: number; dest: number; src: number }[]; held: { level: number; reason: string }[]; skipped: { level: number; reason: string }[] }
+export const SCHEMA_VERSION = 4;
 export type Policy = "flag" | "follow" | "reassert";
 export interface RouterPort { connectXpt(level: number, dest: number, src: number): Promise<void>; interrogate?(level: number, dest: number): Promise<void> }
 export interface TakeResult { routed: { level: number; src: number }[]; held: { level: number; reason: string }[]; unresolved: number[] }
@@ -20,15 +22,18 @@ export const MAX_DEPTH = 8;
 const key = (dest: number, level: number) => `${dest}:${level}`;
 
 /**
- * Routing engine: physical tally mirror, virtual sources (per-level mapping, may point at other
- * virtual sources), subscriptions (dest+level follows a virtual source), locks/protects,
+ * Routing engine: physical tally mirror, virtuals (per-level mapping, may point at other
+ * virtuals), subscriptions (dest+level follows a virtual), locks/protects,
  * pending→confirmed route state and external-change divergence handling.
  */
 export class Engine extends EventEmitter {
   levels: string[];
   tally: number[][];
   vsources = new Map<number, VSource>();
-  subs = new Map<string, number>();      // dest:level -> vsId
+  /** "follows": physical dest:level -> id of the source / virtual / subscription it tracks. (Historically called
+   *  "subscriptions"; the DB table and the snapshot key keep the name `subs` for compatibility. User-facing
+   *  "Subscriptions" are the kind "bus" sources.) */
+  subs = new Map<string, number>();
   diverged = new Set<string>();          // dest:level flagged
   vdests = new Map<number, VDest>();
   locks = new Map<number, Lock>();       // virtual dest id -> lock
@@ -52,8 +57,11 @@ export class Engine extends EventEmitter {
   // ---------- persistence ----------
   private loadSources() {
     this.vsources.clear();
-    for (const r of this.store.all("SELECT id, name, kind FROM virtual_source")) {
-      this.vsources.set(r.id, { id: r.id, name: r.name, kind: r.kind === "virtual" ? "virtual" : "source", levels: {} }); this.nextVs = Math.max(this.nextVs, r.id + 1);
+    for (const r of this.store.all("SELECT id, name, kind, description, carries FROM virtual_source")) {
+      const kind: SourceKind = r.kind === "virtual" || r.kind === "bus" ? r.kind : "source";
+      const v: VSource = { id: r.id, name: r.name, kind, levels: {} };
+      if (kind === "bus") { v.description = r.description ?? ""; v.carries = r.carries ? JSON.parse(r.carries) : this.levels.map((_, i) => i); }
+      this.vsources.set(r.id, v); this.nextVs = Math.max(this.nextVs, r.id + 1);
     }
     for (const r of this.store.all("SELECT * FROM vsource_level")) {
       const v = this.vsources.get(r.vs_id); if (!v) continue;
@@ -69,6 +77,7 @@ export class Engine extends EventEmitter {
     const ver = Number(setting("schema_version") ?? 0);
     if (!ver) this.migrateV1();
     if (ver < 3) this.migrateV3();
+    if (ver && ver < 4) { this.store.run("INSERT OR REPLACE INTO setting VALUES ('schema_version', ?)", [String(SCHEMA_VERSION)]); this.log("system", "migrate.v4", { subscriptions: "added (description/carries columns)" }); }
     for (const r of this.store.all("SELECT id, name FROM virtual_dest")) { this.vdests.set(r.id, { id: r.id, name: r.name, levels: {} }); this.nextVd = Math.max(this.nextVd, r.id + 1); }
     for (const r of this.store.all("SELECT * FROM vdest_level")) { const v = this.vdests.get(r.vd_id); if (v) v.levels[r.level] = r.dest; }
     for (const r of this.store.all("SELECT * FROM vlock")) this.locks.set(r.vd_id, { mode: r.mode, owner: r.owner });
@@ -76,7 +85,7 @@ export class Engine extends EventEmitter {
 
   /**
    * v1 → v2: destinations (and physical sources) become virtual. Every physical destination that existed in v1 becomes
-   * "DST nnn" mapped 1:1 on all levels, every physical source becomes "SRC nnn" (unless a virtual source already has that
+   * "DST nnn" mapped 1:1 on all levels, every physical source becomes "SRC nnn" (unless a virtual already has that
    * name), and destination locks move to the new virtual destination. Subscriptions stay keyed by physical dest:level.
    * Only runs for a v1 database that had data; a fresh database starts empty.
    */
@@ -108,13 +117,13 @@ export class Engine extends EventEmitter {
   }
 
   /**
-   * v2 → v3: split "virtual sources" into logical Sources (every level an Ultrix number) and Virtual Sources (levels
+   * v2 → v3: split "virtuals" into logical Sources (every level an Ultrix number) and Virtuals (levels
    * reference other sources). A mixed one becomes a Virtual Source; each of its Ultrix-number levels is re-pointed at the
    * logical source that already has that number on that level, or at a new logical source "<name> <level>".
    */
   private migrateV3() {
     const all = [...this.vsources.values()];
-    const kindOf = (v: VSource): SourceKind => Object.values(v.levels).some((t) => t.t === "v") ? "virtual" : "source";
+    const kindOf = (v: VSource): SourceKind => v.kind === "bus" ? "bus" : Object.values(v.levels).some((t) => t.t === "v") ? "virtual" : "source";
     this.store.tx(() => {
       for (const v of all) { v.kind = kindOf(v); this.store.db.run("UPDATE virtual_source SET kind=? WHERE id=?", [v.kind, v.id]); }
       for (const v of all) {
@@ -180,12 +189,14 @@ export class Engine extends EventEmitter {
   }
   /** Would mapping vsId.level -> target create a cycle or exceed max depth? */
   checkMapping(vsId: number, level: number, target: Target): string | null {
-    const kind = this.vsources.get(vsId)?.kind;
+    const self = this.vsources.get(vsId), kind = self?.kind;
+    if (kind === "bus" && !self!.carries!.includes(level)) return `${self!.name} does not carry ${this.levels[level]}`;
     if (target.t === "p") {
-      if (kind === "virtual") return "a virtual source's levels reference a source name, not an Ultrix number";
+      if (kind === "bus") return "route a source into a subscription by name, not an Ultrix number";
+      if (kind === "virtual") return "a virtual's levels reference a source name, not an Ultrix number";
       return target.port >= 0 && target.port < this.size.sources ? null : "source out of range";
     }
-    if (kind === "source") return "a source's levels are Ultrix source numbers (build combinations under Virtual Sources)";
+    if (kind === "source") return "a source's levels are Ultrix source numbers (build combinations under Virtuals)";
     if (!this.vsources.has(target.id)) return "unknown source";
     if (target.level !== undefined && (target.level < 0 || target.level >= this.size.levels)) return "bad level";
     let cur: Target | undefined = target, lvl = level, depth = 1;
@@ -212,17 +223,68 @@ export class Engine extends EventEmitter {
     return out;
   }
 
-  // ---------- virtual source CRUD ----------
-  createVSource(name: string, levels: Record<number, Target> = {}, actor = "system", kind?: SourceKind): VSource {
+  // ---------- virtual CRUD ----------
+  createVSource(name: string, levels: Record<number, Target> = {}, actor = "system", kind?: SourceKind, bus?: { description?: string; carries?: number[] }): VSource {
     this.checkName(name, "vs"); name = name.trim();
     const k: SourceKind = kind ?? (Object.values(levels).some((t) => t.t === "v") ? "virtual" : "source");
     const v: VSource = { id: this.nextVs++, name, kind: k, levels: {} };
+    if (k === "bus") { v.description = bus?.description ?? ""; v.carries = this.checkCarries(bus?.carries); }
     this.vsources.set(v.id, v);
-    this.store.run("INSERT INTO virtual_source (id, name, kind) VALUES (?,?,?)", [v.id, name, k]);
+    this.store.run("INSERT INTO virtual_source (id, name, kind, description, carries) VALUES (?,?,?,?,?)", [v.id, name, k, v.description ?? null, v.carries ? JSON.stringify(v.carries) : null]);
     for (const [l, t] of Object.entries(levels)) this.repoint(v.id, +l, t, actor);
     this.log(actor, "vsource.create", { id: v.id, name });
     this.emit("change", { type: "vsource", id: v.id });
     return v;
+  }
+  private checkCarries(c?: number[]) {
+    if (c === undefined) return this.levels.map((_, i) => i);
+    const out = [...new Set(c)].sort((a, b) => a - b);
+    if (!out.length || out.some((l) => !Number.isInteger(l) || l < 0 || l >= this.size.levels)) throw new Error("a subscription must carry at least one valid level");
+    return out;
+  }
+  createSubscription(name: string, o: { description?: string; carries?: number[] } = {}, actor = "system") { return this.createVSource(name, {}, actor, "bus", o); }
+  /** Edit a subscription's description / carried levels. Dropping a level clears what was routed into it on that level. */
+  updateSubscription(id: number, o: { description?: string; carries?: number[] }, actor = "system") {
+    const v = this.vsources.get(id); if (!v || v.kind !== "bus") throw new Error("unknown subscription");
+    if (o.description !== undefined) v.description = String(o.description);
+    if (o.carries !== undefined) { const c = this.checkCarries(o.carries); for (const l of v.carries!) if (!c.includes(l) && v.levels[l]) this.repoint(id, l, null, actor); v.carries = c; }
+    this.store.run("UPDATE virtual_source SET description=?, carries=? WHERE id=?", [v.description ?? "", JSON.stringify(v.carries), id]);
+    this.log(actor, "subscription.update", { id, ...o }); this.emit("change", { type: "vsource", id });
+  }
+  /**
+   * Route a source (or virtual / another subscription) into a subscription. Every destination following the
+   * subscription — directly or through nesting (sub → sub, virtual → sub) — is rerouted per level. Held (locked /
+   * protected) destinations are reported in one grouped alert per destination.
+   */
+  routeToSubscription(busId: number, srcId: number, levels: number[] | undefined, actor: string) {
+    const bus = this.vsources.get(busId); if (!bus || bus.kind !== "bus") throw new Error("unknown subscription");
+    const vs = this.vsources.get(srcId); if (!vs) throw new Error("unknown source");
+    const has = (l: number) => vs.levels[l] !== undefined || (vs.kind === "bus" && vs.carries!.includes(l));
+    const lv = levels ?? bus.carries!.filter(has);
+    const res = { routed: [] as { level: number; dest: number; src: number }[], held: [] as { level: number; reason: string }[], skipped: [] as { level: number; reason: string }[], rerouted: [] as { level: number; dest: number; src: number }[], heldDests: [] as { level: number; dest: number; reason: string }[] };
+    // validate the whole take first (cycles) so nothing half-applies
+    for (const l of lv) if (bus.carries!.includes(l) && has(l)) { const e = this.checkMapping(busId, l, { t: "v", id: srcId }); if (e) throw new Error(e); }
+    for (const l of lv) {
+      if (!bus.carries!.includes(l)) { res.skipped.push({ level: l, reason: `${bus.name} does not carry ${this.levels[l]}` }); continue; }
+      if (!has(l)) { res.skipped.push({ level: l, reason: `${vs.name} has no ${this.levels[l]} source` }); continue; }
+      const r = this.repoint(busId, l, { t: "v", id: srcId }, actor);
+      res.routed.push({ level: l, dest: -1, src: this.resolve(srcId, l) ?? -1 });
+      for (const x of r.rerouted) res.rerouted.push({ level: l, ...x });
+      for (const h of r.held) {
+        res.heldDests.push({ level: l, ...h });
+        this.alerts.add("subheld", "warn", this.destLabel(h.dest, l), l, `${bus.name}|${h.reason}`, (d, rr) => `${d} held on ${rr} (${h.reason}) — not following ${bus.name} → ${vs.name}`);
+      }
+    }
+    this.log(actor, "subscription.route", { bus: busId, vsource: srcId, routed: res.routed.length, rerouted: res.rerouted.length, held: res.heldDests.length });
+    this.emit("change", { type: "take", bus: busId, ...res });
+    return res;
+  }
+  /** Following a level that ends at an empty subscription level: the follow is set up and routes once something is routed in. */
+  private endsAtEmptyBus(vsId: number, level: number, depth = 0): boolean {
+    const v = this.vsources.get(vsId); if (!v || depth > MAX_DEPTH) return false;
+    const t = v.levels[level];
+    if (!t) return v.kind === "bus" && v.carries!.includes(level);
+    return t.t === "v" && this.endsAtEmptyBus(t.id, t.level ?? level, depth + 1);
   }
   renameVSource(id: number, name: string) {
     const v = this.vsources.get(id); if (!v) throw new Error("unknown vsource");
@@ -230,9 +292,22 @@ export class Engine extends EventEmitter {
     v.name = name; this.store.run("UPDATE virtual_source SET name=? WHERE id=?", [name, id]);
     this.emit("change", { type: "vsource", id });
   }
-  deleteVSource(id: number, actor = "system") {
-    for (const v of this.vsources.values()) for (const t of Object.values(v.levels)) if (t.t === "v" && t.id === id) throw new Error(`referenced by ${v.name}`);
-    for (const [k, vs] of this.subs) if (vs === id) throw new Error(`has subscribers (${k})`);
+  /** What uses a source: other sources' levels that reference it, and destinations that follow it. */
+  usage(id: number) {
+    const refs = new Set<string>(); for (const v of this.vsources.values()) for (const t of Object.values(v.levels)) if (t.t === "v" && t.id === id) refs.add(v.name);
+    const dests = new Set<string>(); for (const [k, vs] of this.subs) if (vs === id) { const [d, l] = k.split(":").map(Number); dests.add(this.destLabel(d, l)); }
+    return { refs: [...refs], dests: [...dests] };
+  }
+  /** force: release followers (their routes stay as they are) and clear levels referencing it, then delete. */
+  deleteVSource(id: number, actor = "system", force = false) {
+    const u = this.usage(id);
+    if (!force) {
+      if (u.refs.length) throw Object.assign(new Error(`in use: referenced by ${u.refs.join(", ")}`), { inUse: u });
+      if (u.dests.length) throw Object.assign(new Error(`in use: followed by ${u.dests.join(", ")}`), { inUse: u });
+    } else {
+      for (const v of this.vsources.values()) for (const [l, t] of Object.entries(v.levels)) if (t.t === "v" && t.id === id) this.repoint(v.id, +l, null, actor);
+      for (const [k, vs] of [...this.subs]) if (vs === id) { const [d, l] = k.split(":").map(Number); this.subs.delete(k); this.diverged.delete(k); this.saveSub(d, l); }
+    }
     this.vsources.delete(id);
     this.store.tx(() => { this.store.db.run("DELETE FROM vsource_level WHERE vs_id=?", [id]); this.store.db.run("DELETE FROM virtual_source WHERE id=?", [id]); });
     this.log(actor, "vsource.delete", { id });
@@ -274,7 +349,7 @@ export class Engine extends EventEmitter {
     if (dest !== null && this.tally[level]?.[dest] === -1) this.router.interrogate?.(level, dest).catch(() => {});
   }
 
-  /** Repoint one level of a virtual source; reroutes all subscribed destinations (diff only), skipping held ones. */
+  /** Repoint one level of a virtual; reroutes all subscribed destinations (diff only), skipping held ones. */
   repoint(vsId: number, level: number, target: Target | null, actor = "system") {
     const v = this.vsources.get(vsId); if (!v) throw new Error("unknown vsource");
     if (level < 0 || level >= this.size.levels) throw new Error("bad level");
@@ -325,20 +400,21 @@ export class Engine extends EventEmitter {
 
   // ---------- take ----------
   /**
-   * Route a virtual source to a virtual destination. Each level maps through both sides: dest level → physical dest,
+   * Route a virtual to a virtual destination. Each level maps through both sides: dest level → physical dest,
    * source level → (resolved) physical source. Levels missing on either side are skipped and reported. Taken levels subscribe.
    */
   takeV(vdId: number, vsId: number, levels: number[] | undefined, actor: string): VTakeResult {
     const vd = this.vdests.get(vdId); if (!vd) throw new Error("unknown virtual destination");
-    const vs = this.vsources.get(vsId); if (!vs) throw new Error("unknown virtual source");
+    const vs = this.vsources.get(vsId); if (!vs) throw new Error("unknown virtual");
     const res: VTakeResult = { routed: [], held: [], skipped: [] };
-    const lv = levels ?? this.levels.map((_, i) => i).filter((l) => vd.levels[l] !== undefined || this.resolve(vsId, l) !== null);
+    const lv = levels ?? this.levels.map((_, i) => i).filter((l) => vd.levels[l] !== undefined || this.resolve(vsId, l) !== null || (vs.kind === "bus" && vs.carries!.includes(l)));
     const h = this.holdReasonV(vdId, actor);
     for (const level of lv) {
       const dest = vd.levels[level], src = this.resolve(vsId, level);
       if (dest === undefined) { res.skipped.push({ level, reason: `${vd.name} has no ${this.levels[level]} destination` }); continue; }
-      if (src === null) { res.skipped.push({ level, reason: `${vs.name} has no ${this.levels[level]} source` }); continue; }
+      if (src === null && !this.endsAtEmptyBus(vsId, level)) { res.skipped.push({ level, reason: `${vs.name} has no ${this.levels[level]} source` }); continue; }
       if (h) { res.held.push({ level, reason: h }); continue; }
+      if (src === null) { const k = key(dest, level); this.subs.set(k, vsId); this.diverged.delete(k); this.saveSub(dest, level); (res.followed ??= []).push({ level, dest }); continue; }
       const k = key(dest, level);
       this.subs.set(k, vsId); this.diverged.delete(k); this.saveSub(dest, level);
       this.route(level, dest, src);
@@ -352,7 +428,7 @@ export class Engine extends EventEmitter {
   /**
    * Take a source to a destination on the given levels (default: all levels the source defines).
    * Physical source: breaks any subscription on the taken levels (design answer 5).
-   * Virtual source: subscribes the taken levels to it.
+   * Virtual: subscribes the taken levels to it.
    */
   /** Physical-level take (used internally and by tests); the API routes virtual → virtual via takeV. */
   take(dest: number, source: Target, levels: number[] | undefined, actor: string): TakeResult {

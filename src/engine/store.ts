@@ -22,7 +22,9 @@ export class Store {
   private constructor(public db: Database, private file?: string) {
     db.run(SCHEMA);
     // v3 columns: logical source vs virtual (combination) source; optional level override on a reference ("MIC3.A1")
-    for (const sql of ["ALTER TABLE virtual_source ADD COLUMN kind TEXT", "ALTER TABLE vsource_level ADD COLUMN from_level INTEGER"]) { try { db.run(sql); } catch { /* already there */ } }
+    for (const sql of ["ALTER TABLE virtual_source ADD COLUMN kind TEXT", "ALTER TABLE vsource_level ADD COLUMN from_level INTEGER",
+      // v4: subscriptions (kind "bus") — description and the levels they carry (JSON array)
+      "ALTER TABLE virtual_source ADD COLUMN description TEXT", "ALTER TABLE virtual_source ADD COLUMN carries TEXT"]) { try { db.run(sql); } catch { /* already there */ } }
   }
 
   static async open(file?: string): Promise<Store> {

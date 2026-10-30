@@ -21,9 +21,13 @@ try {
   for (const d of ["DST 004", "DST 005"]) await s.call("POST", "/api/take", { vdest: vd(d), vsource: cam2.id });
   await s.call("POST", "/api/take", { vdest: vd("DST 007"), vsource: vs("SRC 010"), levels: [0] });
   await s.call("PUT", `/api/locks/${vd("DST 002")}`, { mode: "lock" }); await s.call("PUT", `/api/locks/${vd("DST 007")}`, { mode: "protect" });
+  const bus = await s.call("POST", "/api/vsources", { name: "PGM BUS", kind: "bus", description: "main programme feed" });
+  await s.call("POST", "/api/vsources", { name: "ISO BUS", kind: "bus", description: "iso record", carries: [0, 1, 2, 3, 4] });
+  for (const d of ["DST 008", "DST 009"]) await s.call("POST", "/api/take", { vdest: vd(d), vsource: bus.id });
+  await s.call("POST", "/api/take", { bus: bus.id, vsource: cam.id });
   await new Promise((r) => setTimeout(r, 200));
   s.sim.externalRoute(0, 5, 11);
-  s.sim.externalRoute(0, 8, 40); // physical source 41 has no virtual source → shows #41 unmapped
+  s.sim.externalRoute(0, 8, 40); // physical source 41 has no virtual → shows #41 unmapped
   await new Promise((r) => setTimeout(r, 200));
 
   const browser = await chromium.launch();
@@ -39,10 +43,10 @@ try {
   await page.waitForTimeout(500);
   await page.screenshot({ path: "docs/screenshot-grid.png" });
   await page.keyboard.press("Escape"); await page.waitForTimeout(100);
-  for (const [tab, file] of [["sources", "sources"], ["dests", "dests"], ["virtuals", "virtuals"], ["size", "size"], ["conn", "connection"]]) {
+  for (const [tab, file] of [["sources", "sources"], ["dests", "dests"], ["virtuals", "virtuals"], ["subs", "subscriptions"], ["size", "size"], ["conn", "connection"]]) {
     await page.click(`[data-testid=tab-${tab}]`); await page.waitForTimeout(500);
     await page.screenshot({ path: `docs/screenshot-${file}.png` });
   }
   await browser.close();
-  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,size,connection}.png");
+  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,subscriptions,size,connection}.png");
 } finally { await s.stop(); }

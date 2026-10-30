@@ -13,7 +13,7 @@ export async function startStack(opts: { sources?: number; dests?: number; appSi
   const base = () => `http://127.0.0.1:${port}`;
   let token = "";
   const call = async (method: string, p: string, body?: unknown) => {
-    const r = await fetch(base() + p, { method, headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await fetch(base() + p, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) });
     const txt = await r.text(); let j: any; try { j = JSON.parse(txt); } catch { j = txt; }
     if (!r.ok) throw Object.assign(new Error(j.error ?? j.errors?.join("; ")), { status: r.status, body: j }); return j;
   };
