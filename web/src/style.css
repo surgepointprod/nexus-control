@@ -80,3 +80,8 @@ dl.keys{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;margin:0;font-si
 
 .notice { margin: 8px 12px; padding: 8px 12px; border: 1px solid #e6a23c; border-radius: 6px; background: rgba(230,162,60,.08); font-size: 13px; }
 .notice ul { margin: 4px 0 6px 18px; padding: 0; }
+
+.cfg-tokens { padding: 12px; }
+table.tokens { border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+table.tokens th, table.tokens td { text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid rgba(255,255,255,.08); }
+table.tokens .muted { opacity: .6; }

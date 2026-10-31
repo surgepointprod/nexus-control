@@ -266,6 +266,20 @@ try {
   await waitFor(async () => (await s.call("GET", "/api/state")).size.dests === 64, 3000, "size");
   ok("Router size page sets the matrix size");
 
+  // ---- API tokens
+  await page.click("[data-testid=tab-tokens]");
+  await page.fill("[data-testid=token-name]", "Companion PCR1"); await page.click("[data-testid=token-create]");
+  const secret = await page.textContent("[data-testid=token-secret]");
+  if (!secret?.startsWith("nxc_")) throw new Error("no secret shown");
+  await page.waitForSelector("[data-testid=token-list] >> text=Companion PCR1");
+  const okTok = await fetch(s.base() + "/api/state", { headers: { authorization: `Bearer ${secret}` } });
+  ok("API tokens: create shows the secret once and lists it; the token authenticates");
+  page.once("dialog", (d) => d.accept()); await page.click("[data-testid='token-revoke-Companion PCR1']");
+  await page.waitForSelector("text=No API tokens yet.");
+  const gone = await fetch(s.base() + "/api/state", { headers: { authorization: `Bearer ${secret}` } });
+  if (okTok.status !== 200 || gone.status !== 401) throw new Error(`token auth ${okTok.status}/${gone.status}`);
+  ok("API tokens: Revoke removes it and the token stops working");
+
   // ---- Router connection
   const other = new UltrixSimulator({ sources: 48, dests: 40, levels: 17 }); const otherPort = await other.listen(0);
   try {

@@ -67,7 +67,7 @@ function useFlash() {
   return [errors, flash] as const;
 }
 
-type Tab = "grid" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn";
+type Tab = "grid" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn" | "tokens";
 
 function Main() {
   const { state, alerts, setAlerts, conn } = useLiveState();
@@ -148,6 +148,7 @@ function Main() {
       {T("subs", `Buses (${buses(state).length})`)}
       {T("size", "Router size")}
       {T("conn", "Router connection")}
+      {T("tokens", "API tokens")}
           </div>
           <label className={`toggle ${direct ? "direct-on" : ""}`} title="Off: typing queues routes and TAKE fires them. On: Enter routes immediately."><input type="checkbox" data-testid="direct-toggle" checked={direct} onChange={(e) => { setDirect(e.target.checked); setPresets(new Map()); }} /> Direct routing</label>
       <label>External change policy <select value={state.policy} onChange={(e) => api("PUT", "/api/policy", { policy: e.target.value })}>
@@ -175,6 +176,7 @@ function Main() {
           : <div className="cfg-note" style={{ padding: 20 }}>No destinations yet. Build them under <b>Configuration → Destinations</b> (or import a CSV / generate 1:1).</div>)
         : tab === "size" ? <SizePage state={state} setMsg={setMsg} />
         : tab === "conn" ? <ConnPage state={state} setMsg={setMsg} />
+        : tab === "tokens" ? <TokensPage setMsg={setMsg} />
         : tab === "subs" ? <SubsGrid state={state} setMsg={setMsg} errors={errors} flash={flash} />
         : <CfgGrid key={tab} kind={tab} state={state} setMsg={setMsg} errors={errors} flash={flash} />}</div>
       </main>
@@ -441,6 +443,30 @@ function SizePage({ state, setMsg }: any) {
       {o.dests > 0 && <p style={{ color: "#e6a23c" }} data-testid="oor">⚠ The router reported {o.dests} crosspoint(s) outside this size (highest destination {o.maxDest + 1}, highest source {o.maxSrc + 1}). Increase the size to see them.</p>}
       <p>Driver: {state.driver?.dumpFrames ?? 0} dump frames, {state.driver?.dumpEntries ?? 0} entries, levels dumped: {(state.driver?.levelsDumped ?? []).map((l: number) => state.levels[l]).join(" ") || "none"}{state.driver?.otherMatrix ? ` · ${state.driver.otherMatrix} messages for another matrix ignored` : ""}{state.driver?.unknownCmds?.length ? ` · unknown commands received: ${state.driver.unknownCmds.join(", ")}` : ""}</p>
     </div>
+  </div>;
+}
+
+/** Named, revocable API tokens for Companion decks and other clients. The secret is shown once, on create. */
+function TokensPage({ setMsg }: any) {
+  const [list, setList] = useState<any[]>([]); const [name, setName] = useState(""); const [fresh, setFresh] = useState<{ name: string; token: string } | null>(null);
+  const load = useCallback(() => api("GET", "/api/tokens").then(setList).catch((e: any) => setMsg({ text: e.message, error: true })), [setMsg]);
+  useEffect(() => { load(); }, [load]);
+  const when = (t: number | null) => (t ? new Date(t).toLocaleString() : "never");
+  return <div className="cfg-tokens">
+    <div className="cfg-size">
+      <label>Token name<input data-testid="token-name" placeholder="e.g. Companion PCR1" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (document.querySelector("[data-testid=token-create]") as HTMLButtonElement)?.click()} /></label>
+      <button className="primary" data-testid="token-create" disabled={!name.trim()} onClick={async () => {
+        try { const t = await api("POST", "/api/tokens", { name }); setFresh(t); setName(""); load(); setMsg({ text: `token "${t.name}" created` }); } catch (x: any) { setMsg({ text: x.message, error: true }); }
+      }}>Create token</button>
+    </div>
+    {fresh && <div className="notice" data-testid="token-fresh"><b>Copy this token now — it won't be shown again:</b> <code className="mono" data-testid="token-secret">{fresh.token}</code>{" "}
+      <button onClick={() => navigator.clipboard?.writeText(fresh.token).then(() => setMsg({ text: "copied" }))}>Copy</button> <button onClick={() => setFresh(null)}>Done</button>
+      <div>Paste it into the Companion connection's <i>API token</i> field.</div></div>}
+    <table className="tokens" data-testid="token-list"><thead><tr><th>Name</th><th>Token</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+      <tbody>{list.length ? list.map((t) => <tr key={t.id}><td>{t.name}</td><td className="mono">{t.prefix}…</td><td>{when(t.created)}</td><td>{when(t.lastUsed)}</td>
+        <td><button data-testid={`token-revoke-${t.name}`} onClick={async () => { if (!confirm(`Revoke "${t.name}"? Devices using it are disconnected.`)) return; try { await api("DELETE", `/api/tokens/${t.id}`); load(); setMsg({ text: `revoked "${t.name}"` }); } catch (x: any) { setMsg({ text: x.message, error: true }); } }}>Revoke</button></td></tr>)
+        : <tr><td colSpan={5} className="muted">No API tokens yet.</td></tr>}</tbody></table>
+    <div className="cfg-note"><p>Each token acts as <code>&lt;user&gt;:&lt;token name&gt;</code> in the log, on locks and on takes (Companion adds <code>@&lt;panel&gt;</code>). Revoking disconnects anything using it. Companion on another computer needs the server started with <code>HOST=0.0.0.0</code>.</p></div>
   </div>;
 }
 

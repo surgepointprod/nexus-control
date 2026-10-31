@@ -162,4 +162,47 @@ if (!process.exitCode) {
   } catch (e) { console.error(e); console.log(`\nE2E FAILED after ${pass} checks`); process.exitCode = 1; }
   finally { await t.stop(); await other.close(); }
 }
+// ---- C0: API tokens, version, resolved routes, panel locks, WS keep-alive (for the Companion module)
+if (!process.exitCode) {
+  const t = await startStack({ sources: 16, dests: 16 });
+  try {
+    const v = await fetch(t.base() + "/api/version").then((r) => r.json());
+    assert(v.name === "Nexus Control" && v.api === 1 && v.features.includes("apiTokens"), "GET /api/version works without auth");
+    await t.login(); const web = t.token;
+    await t.call("POST", "/api/config/sources/generate", { count: 4 }); await t.call("POST", "/api/config/dests/generate", { count: 4 });
+    const tok = await t.call("POST", "/api/tokens", { name: "Companion PCR1" });
+    assert(/^nxc_/.test(tok.token) && (await t.call("POST", "/api/tokens", { name: "companion pcr1" }).catch((e: any) => e)).status === 400, "named API token created (secret once); duplicate names rejected");
+    const list = await t.call("GET", "/api/tokens");
+    assert(list.length === 1 && list[0].name === "Companion PCR1" && !JSON.stringify(list).includes(tok.token) && list[0].lastUsed === null, "token list shows name/prefix only, never the secret");
+    const asTok = (m: string, p: string, b?: unknown) => fetch(t.base() + p, { method: m, headers: { authorization: `Bearer ${tok.token}`, ...(b ? { "content-type": "application/json" } : {}) }, body: b ? JSON.stringify(b) : undefined });
+    let st = await (await asTok("GET", "/api/state")).json();
+    const src = st.vsources.find((x: any) => x.name === "SRC 003"), dst = st.vdests.find((x: any) => x.name === "DST 002");
+    const r = await (await asTok("POST", "/api/take", { vdest: dst.id, vsource: src.id, panel: "PCR1" })).json();
+    assert(r.routed.length === 17, "API token can route (take with panel)");
+    await waitFor(async () => (await t.call("GET", "/api/state")).routes[dst.id].vs === src.id, 3000, "routes");
+    st = await t.call("GET", "/api/state");
+    assert(st.routes[dst.id].levels[0].port === 2 && !st.routes[dst.id].mixed, "snapshot.routes resolves DST 002 → SRC 003 on every level");
+    t.sim.externalRoute(1, 1, 3);
+    await waitFor(async () => (await t.call("GET", "/api/state")).routes[dst.id].mixed, 3000, "mixed");
+    st = await t.call("GET", "/api/state");
+    assert(st.routes[dst.id].vs === null && st.routes[dst.id].levels[1].vs === st.vsources.find((x: any) => x.name === "SRC 004").id, "routes flags a mixed destination and resolves each level");
+    await asTok("PUT", `/api/locks/${dst.id}`, { mode: "protect", panel: "PCR1" });
+    st = await t.call("GET", "/api/state");
+    assert(st.locks[dst.id].owner === "admin:Companion PCR1@PCR1", "lock owner records token name and panel");
+    const held = await (await asTok("POST", "/api/take", { vdest: dst.id, vsource: src.id, panel: "PCR2" })).json();
+    const mine = await (await asTok("POST", "/api/take", { vdest: dst.id, vsource: src.id, panel: "PCR1" })).json();
+    assert(held.held.length > 0 && mine.held.length === 0, "protect: other panels are held, the owning panel can still route");
+    assert((await t.call("GET", "/api/tokens"))[0].lastUsed > 0, "token last-used time recorded");
+    const ws = new WebSocket(t.base().replace("http", "ws") + "/ws?token=" + tok.token); const msgs: any[] = []; let closed = 0;
+    ws.on("message", (m) => msgs.push(JSON.parse(String(m)))); ws.on("close", (c) => { closed = c; });
+    await waitFor(() => msgs.some((m) => m.type === "snapshot"), 2000, "tok ws");
+    ws.send(JSON.stringify({ type: "ping" })); await waitFor(() => msgs.some((m) => m.type === "pong"), 2000, "pong");
+    ok("WebSocket with API token: snapshot, and {type:'ping'} → {type:'pong'}");
+    await t.call("DELETE", `/api/tokens/${tok.id}`);
+    await waitFor(() => closed === 4001, 2000, "revoke close");
+    assert((await asTok("GET", "/api/state")).status === 401 && (await t.call("GET", "/api/state")).size, "revoking disconnects its WebSocket (4001) and rejects it; the web session is unaffected");
+    void web;
+  } catch (e) { console.error(e); console.log(`\nE2E FAILED after ${pass} checks`); process.exitCode = 1; }
+  finally { await t.stop(); }
+}
 if (!process.exitCode) console.log(`\nE2E PASSED (${pass} checks)`);

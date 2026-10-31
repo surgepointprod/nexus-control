@@ -3,7 +3,7 @@ import path from "node:path";
 import Fastify from "fastify";
 import fstatic from "@fastify/static";
 import { WebSocketServer, WebSocket } from "ws";
-import { Engine, Target } from "../engine/engine.js";
+import { Engine, Target, SCHEMA_VERSION } from "../engine/engine.js";
 import { Store } from "../engine/store.js";
 import { Swp08Driver } from "../swp08/driver.js";
 import { UltrixSimulator } from "../sim/simulator.js";
@@ -16,7 +16,10 @@ export interface AppConfig {
   dbFile?: string; dumpWaitMs?: number; httpPort: number; user: string; password: string; webDist?: string; host?: string; matrixModeSwap?: boolean; debugFrames?: boolean;
   /** first-start default for "Use built-in simulator" (connection settings in the DB win afterwards) */
   useSimulator?: boolean; simPort?: number;
+  /** WebSocket keep-alive interval (default 15000 ms) */
+  wsPingMs?: number;
 }
+const VERSION: string = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
 export interface ConnSettings { host: string; port: number; matrixModeSwap: boolean; debugFrames: boolean; useSimulator: boolean }
 
 export async function buildApp(cfg: AppConfig) {
@@ -50,7 +53,7 @@ export async function buildApp(cfg: AppConfig) {
   const bearer = (h?: string) => (h?.startsWith("Bearer ") ? h.slice(7) : null);
 
   app.addHook("onRequest", async (req, reply) => {
-    if (!req.url.startsWith("/api/") || req.url === "/api/login" || req.url === "/api/health") return;
+    if (!req.url.startsWith("/api/") || req.url === "/api/login" || req.url === "/api/health" || req.url === "/api/version") return;
     const user = auth.check(bearer(req.headers.authorization));
     if (!user) return reply.code(401).send({ error: "unauthorized" });
     (req as any).user = user;
@@ -64,6 +67,12 @@ export async function buildApp(cfg: AppConfig) {
   };
 
   app.get("/api/health", async () => ({ ok: true, routerUp: engine.routerUp }));
+  /** For clients (Companion) to check compatibility before logging in. `api` bumps on breaking changes. */
+  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing"] }));
+  // named, revocable API tokens (Configuration → API tokens); the secret is shown once on create
+  app.get("/api/tokens", async () => auth.listApiTokens());
+  app.post("/api/tokens", async (req) => { const t = auth.createApiToken(String((req.body as any)?.name ?? ""), user(req).split(":")[0]); engine.log(user(req), "token.create", { name: t.name }); return t; });
+  app.delete("/api/tokens/:id", async (req) => { auth.revokeApiToken(id(req)); engine.log(user(req), "token.revoke", { id: id(req) }); for (const c of wss.clients) if (!auth.check((c as any).token)) c.close(4001, "token revoked"); return { ok: true }; });
   app.post("/api/login", async (req, reply) => {
     const { username, password } = (req.body ?? {}) as any;
     const token = auth.login(String(username ?? ""), String(password ?? ""));
@@ -174,7 +183,9 @@ export async function buildApp(cfg: AppConfig) {
     const p = req.params as any; engine.resolveDivergence(+p.dest, +p.level, (req.body as any)?.action === "release" ? "release" : "reassert", (req as any).user); return { ok: true };
   });
   app.put("/api/locks/:dest", async (req) => {
-    const mode = (req.body as any)?.mode; engine.setLock(+(req.params as any).dest, mode === "lock" || mode === "protect" ? mode : null, (req as any).user); return { ok: true };
+    // owner = "<user>" or "<user>@<panel>" (e.g. a Companion deck) so the UI/log shows who holds it; protect lets that same owner keep routing
+    const b = req.body as any; const owner = (req as any).user + (b?.panel ? `@${String(b.panel).slice(0, 40)}` : "");
+    engine.setLock(+(req.params as any).dest, b?.mode === "lock" || b?.mode === "protect" ? b.mode : null, owner); return { ok: true };
   });
   app.put("/api/policy", async (req) => { const p = (req.body as any)?.policy; if (!["flag", "follow", "reassert"].includes(p)) throw new Error("bad policy"); engine.setPolicy(p); return { ok: true }; });
 
@@ -192,8 +203,16 @@ export async function buildApp(cfg: AppConfig) {
   app.server.on("upgrade", (req, sock, head) => {
     const u = new URL(req.url ?? "", "http://x");
     if (u.pathname !== "/ws" || !auth.check(u.searchParams.get("token"))) { sock.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); sock.destroy(); return; }
-    wss.handleUpgrade(req, sock, head, (ws) => { ws.send(JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats, connection: connStatus() } })); });
+    wss.handleUpgrade(req, sock, head, (ws: any) => {
+      ws.token = u.searchParams.get("token"); ws.alive = true;
+      ws.on("pong", () => { ws.alive = true; });
+      ws.on("message", (m: any) => { try { if (JSON.parse(String(m)).type === "ping") ws.send(JSON.stringify({ type: "pong", ts: Date.now() })); } catch { /* ignore */ } });
+      ws.send(JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats, connection: connStatus() } }));
+    });
   });
+  // keep-alive: protocol ping every WS_PING_MS; a client that misses one is dropped (it reconnects and gets a fresh snapshot)
+  const pinger = setInterval(() => { for (const c of wss.clients as Set<any>) { if (!c.alive) { c.terminate(); continue; } c.alive = false; try { c.ping(); } catch { /* closed */ } } }, cfg.wsPingMs ?? 15000);
+  pinger.unref();
   let snapTimer: NodeJS.Timeout | undefined;
   engine.on("change", (ev) => {
     const msg = JSON.stringify({ type: "event", event: ev });
@@ -208,6 +227,6 @@ export async function buildApp(cfg: AppConfig) {
   return {
     app, engine, driver, store, auth, get sim() { return sim; },
     async start() { await ensureSim(conn.useSimulator); driver.reconfigure(target()); await app.listen({ port: cfg.httpPort, host: cfg.host ?? "127.0.0.1" }); return (app.server.address() as any).port as number; },
-    async stop() { driver.stop(); await ensureSim(false); for (const c of wss.clients) c.terminate(); await app.close(); store.flush(); },
+    async stop() { clearInterval(pinger); driver.stop(); await ensureSim(false); for (const c of wss.clients) c.terminate(); await app.close(); store.flush(); },
   };
 }

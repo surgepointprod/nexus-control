@@ -194,6 +194,17 @@ The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, s
 `PUT /api/locks/:vdest {mode:'lock'|'protect'|null}` · `PUT /api/policy {policy}` · `WS /ws?token=` (snapshot plus events).
 All ports and levels are 0-based in the API; the UI shows them 1-based.
 
+## Companion / control-surface API (v0.9)
+
+For the Bitfocus Companion module ([companion-module-surgepoint-nexuscontrol](https://github.com/surgepointprod/companion-module-surgepoint-nexuscontrol)) and other clients:
+
+- **Run it reachable from the Companion machine:** `HOST=0.0.0.0 SURGE_PASSWORD=<something> npm start` (port 8787, or `PORT=`). With the default `HOST=localhost` only the same computer can connect.
+- **API tokens:** *Configuration → API tokens*. Name one per device (e.g. "Companion PCR1") and create it. The secret (`nxc_…`) is shown once. Tokens don't expire. Revoking one rejects it immediately and drops its WebSocket (close code 4001). The list shows the prefix, created and last-used times. API: `GET /api/tokens`, `POST /api/tokens {name}`, `DELETE /api/tokens/:id`.
+- **Actor names:** a token acts as `admin:<token name>`. Takes and lock changes may pass `panel` (Companion sends the deck/panel name), so the log and lock owner read `admin:Companion PCR1@PCR1`. Protect lets only that exact owner route.
+- **`GET /api/version`** (no auth): `{name, version, api: 1, schema, features}`.
+- **Resolved routes:** the state/snapshot has `routes[vdestId] = {vs, mixed, levels: {level: {port, vs}}}`. `vs` is the source the destination shows on all its levels, or `null` if the levels are mixed or unmapped.
+- **Keep-alive:** the server pings WebSocket clients every 15 s and drops dead ones. Clients may also send `{"type":"ping"}` and get `{"type":"pong","ts":…}` back.
+
 ## Not done / stubbed
 
 - **The extended-command byte layout is UNVERIFIED.** The code assumes `[cmd, matrix, level, destHi, destLo, srcHi, srcLo]` and a 151 dump of `[cmd, m, l, count, firstHi, firstLo, words…]`. Check both against the Probel SW-P-08 spec or a real Ultrix before going on-air. Framing, checksum and standard addressing match the cited sources.

@@ -227,7 +227,7 @@ export class Engine extends EventEmitter {
     if (vs === undefined) this.store.run("DELETE FROM subscription WHERE dest=? AND level=?", [dest, level]);
     else this.store.run("INSERT OR REPLACE INTO subscription VALUES (?,?,?,?)", [dest, level, vs, this.diverged.has(k) ? "diverged" : "ok"]);
   }
-  private log(actor: string, action: string, detail: unknown) {
+  log(actor: string, action: string, detail: unknown) {
     this.store.run("INSERT INTO route_log (ts, actor, action, detail) VALUES (?,?,?,?)", [Date.now(), actor, action, JSON.stringify(detail)]);
   }
   recentLog(n = 50) { return this.store.all("SELECT * FROM route_log ORDER BY id DESC LIMIT ?", [n]); }
@@ -598,7 +598,32 @@ export class Engine extends EventEmitter {
       size: this.size, levels: this.levels, tally: this.tally, policy: this.policy, routerUp: this.routerUp,
       vsources: [...this.vsources.values()], vdests: [...this.vdests.values()], matrix: this.matrix, outOfRange: this.outOfRange,
       subs: Object.fromEntries(this.subs), diverged: [...this.diverged], notices: this.notices,
-      locks: Object.fromEntries(this.locks), pending: [...this.pending.keys()],
+      locks: Object.fromEntries(this.locks), pending: [...this.pending.keys()], routes: this.routes(),
     };
+  }
+
+  /**
+   * What each destination is showing, resolved to names: per virtual destination and level, the physical source port
+   * and the source id on it (the followed source/virtual/bus if that level follows one, else the logical Source mapped
+   * to that port on that level, else null = unmapped). `vs` is the common source across all mapped levels (null if mixed
+   * or unknown) — what a Companion button label shows.
+   */
+  routes(): Record<number, { vs: number | null; mixed: boolean; levels: Record<number, { port: number; vs: number | null }> }> {
+    const byPort = new Map<string, number>();
+    for (const v of this.vsources.values()) if (v.kind === "source") for (const [l, t] of Object.entries(v.levels)) if (t.t === "p" && !byPort.has(`${l}:${t.port}`)) byPort.set(`${l}:${t.port}`, v.id);
+    const out: Record<number, any> = {};
+    for (const d of this.vdests.values()) {
+      const levels: Record<number, { port: number; vs: number | null }> = {}; const seen = new Set<number | null>();
+      for (const [ls, pd] of Object.entries(d.levels)) {
+        const l = +ls, port = this.tally[l]?.[pd] ?? -1;
+        const sub = this.subs.get(key(pd, l));
+        // a follow only counts while the router really shows it (flag policy can leave a diverged follow behind)
+        const vs = sub !== undefined && this.resolve(sub, l) === port ? sub : port >= 0 ? byPort.get(`${l}:${port}`) ?? null : null;
+        levels[l] = { port, vs }; seen.add(vs);
+      }
+      const one = seen.size === 1 ? [...seen][0] : null;
+      out[d.id] = { vs: one ?? null, mixed: seen.size > 1, levels };
+    }
+    return out;
   }
 }
