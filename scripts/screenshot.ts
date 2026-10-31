@@ -8,9 +8,9 @@ try {
   await waitFor(async () => (await s.call("GET", "/api/state")).routerUp);
   await s.call("POST", "/api/config/sources/generate", { count: 12 });
   await s.call("POST", "/api/config/dests/generate", { count: 14 });
-  const cam = await s.call("POST", "/api/vsources", { name: "CAM1", levels: { 0: { t: "p", port: 20 }, 1: { t: "p", port: 20 }, 2: { t: "p", port: 21 } } });
-  const cam2 = await s.call("POST", "/api/vsources", { name: "CAM2", levels: { 0: { t: "p", port: 22 }, 1: { t: "p", port: 23 } } });
-  const mic = await s.call("POST", "/api/vsources", { name: "MIC3", levels: { 1: { t: "p", port: 30 }, 2: { t: "p", port: 31 } } });
+  const cam = await s.call("POST", "/api/vsources", { name: "CAM1", levels: { 0: { t: "p", port: 20 }, 1: { t: "p", port: 20 }, 2: { t: "p", port: 20 } } });
+  const cam2 = await s.call("POST", "/api/vsources", { name: "CAM2", levels: { 0: { t: "p", port: 22 }, 1: { t: "p", port: 22 } } });
+  const mic = await s.call("POST", "/api/vsources", { name: "MIC3", levels: { 1: { t: "p", port: 30 }, 2: { t: "p", port: 30 } } });
   const pgm = await s.call("POST", "/api/vsources", { name: "PGM", kind: "virtual", levels: { 0: { t: "v", id: cam.id }, 1: { t: "v", id: mic.id }, 2: { t: "v", id: mic.id, level: 1 } } });
   await s.call("POST", "/api/vsources", { name: "PGM ISO", kind: "virtual", levels: { 0: { t: "v", id: cam2.id }, 1: { t: "v", id: pgm.id } } });
   await s.call("POST", "/api/vdests", { name: "MON LEFT", levels: { 0: 30, 1: 30 } });

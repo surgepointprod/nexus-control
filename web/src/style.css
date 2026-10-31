@@ -77,3 +77,6 @@ button,input,select,textarea,.ag-theme-quartz,.ag-theme-alpine,[class*="ag-theme
 .nav-collapsed .sidebar{width:44px}.nav-collapsed .sidebar .nav-body,.nav-collapsed .sidebar .nav-bottom,.nav-collapsed .sidebar footer,.nav-collapsed .brand h1{display:none}
 .nav-collapsed .brand{justify-content:center}
 dl.keys{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;margin:0;font-size:11px}dl.keys dt{color:#cdd}dl.keys dd{margin:0;color:#9aa}
+
+.notice { margin: 8px 12px; padding: 8px 12px; border: 1px solid #e6a23c; border-radius: 6px; background: rgba(230,162,60,.08); font-size: 13px; }
+.notice ul { margin: 4px 0 6px 18px; padding: 0; }

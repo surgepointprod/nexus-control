@@ -72,6 +72,7 @@ type Tab = "grid" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn";
 function Main() {
   const { state, alerts, setAlerts, conn } = useLiveState();
   const [tab, setTab] = useState<Tab>("grid");
+  const [noticeOff, setNoticeOff] = useState(false);
   const [navOpen, setNavOpenRaw] = useState(() => { try { return localStorage.getItem("navCollapsed") !== "1"; } catch { return true; } });
   const setNavOpen = (o: boolean) => { setNavOpenRaw(o); try { localStorage.setItem("navCollapsed", o ? "0" : "1"); } catch { /* private mode */ } };
   const [destQ, setDestQ] = useState("");
@@ -168,6 +169,7 @@ function Main() {
       <span className={`msg ${msg.error ? "error" : ""}`} data-testid="msg">{msg.text}</span>
       </div>
       <main>
+      {state.notices?.length > 0 && !noticeOff && <div className="notice" data-testid="migration-notice"><b>Database migrated to one Ultrix ID per source/destination:</b><ul>{state.notices.map((n: string, i: number) => <li key={i}>{n}</li>)}</ul><button onClick={() => setNoticeOff(true)}>Dismiss</button></div>}
       <div className="grid">{tab === "grid"
         ? (state.vdests.length ? <RoutingGrid state={state} destQ={destQ} onEntries={onEntries} errors={errors} presets={presetView} />
           : <div className="cfg-note" style={{ padding: 20 }}>No destinations yet. Build them under <b>Configuration → Destinations</b> (or import a CSV / generate 1:1).</div>)
@@ -271,16 +273,36 @@ function CfgToolbar({ kind, state, setMsg }: any) {
 }
 
 const BLANK_ROWS = 20;
+/** Sources / Destinations columns: one Ultrix ID + the levels it is used on (room for tally ID / UMD label later). */
+const IC = { id: 2001, levels: 2002 } as const;
+function parseLevels(text: string, levels: string[]): number[] | null {
+  const t = text.trim(); if (!t || /^all$/i.test(t)) return levels.map((_, i) => i);
+  const idx = (n: string) => levels.findIndex((x) => x.toLowerCase() === n.trim().toLowerCase()); const out: number[] = [];
+  for (const part of t.split(/[,;\s]+(?![–-])/).map((x) => x.trim()).filter(Boolean)) {
+    const m = /^(.+?)\s*[–-]\s*(.+)$/.exec(part);
+    if (m) { const a = idx(m[1]), b = idx(m[2]); if (a < 0 || b < a) return null; for (let l = a; l <= b; l++) out.push(l); }
+    else { const l = idx(part); if (l < 0) return null; out.push(l); }
+  }
+  return out;
+}
 
 function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
   const list: any[] = kind === "dests" ? state.vdests : state.vsources.filter((v: any) => (kind === "virtuals" ? v.kind === "virtual" : v.kind !== "virtual" && v.kind !== "bus"));
   const isSrc = kind !== "dests";
   const rows = useMemo(() => [...list.map((v) => ({ key: v.id, label: v.name })), ...Array.from({ length: BLANK_ROWS }, (_, i) => ({ key: -(i + 1), label: "" }))], [list]);
+  const simple = kind !== "virtuals";
   const cols = useMemo<GridCol[]>(() => [{ id: "name", header: kind === "sources" ? "Source" : kind === "dests" ? "Destination" : "Virtual", pinned: true, width: 170, suggest: false, placeholder: "name…" },
-    ...state.levels.map((n: string, i: number) => ({ id: i, header: n, width: 92, suggest: kind === "virtuals", placeholder: kind === "virtuals" ? "source name" : "Ultrix #" }))], [state.levels, kind]);
+    ...(simple ? [{ id: IC.id, header: "Ultrix ID", width: 100, suggest: false, placeholder: "Ultrix #" }, { id: IC.levels, header: "Levels", width: 170, suggest: false, placeholder: "all" }]
+      : state.levels.map((n: string, i: number) => ({ id: i, header: n, width: 92, suggest: true, placeholder: "source name" })))], [state.levels, kind]);
   const raw = useCallback((id: number, col: Col): string => {
     const v = list.find((x) => x.id === id); if (!v) return "";
     if (col === "name") return v.name;
+    if (simple && (col === IC.id || col === IC.levels)) {
+      const ent = Object.entries(v.levels).map(([l, t]: any) => [+l, kind === "dests" ? t : t.t === "p" ? t.port : undefined]).filter(([, p]) => p !== undefined) as [number, number][];
+      if (!ent.length) return "";
+      if (col === IC.id) return String((ent.find(([l]) => l === 0) ?? ent[0])[1] + 1);
+      return ent.length === state.levels.length ? "all" : levelRanges(ent.map(([l]) => l), state.levels);
+    }
     const t = v.levels[col as number]; if (t === undefined) return "";
     if (kind === "dests") return String(t + 1);
     return t.t === "p" ? String(t.port + 1) : (vsName(state, t.id) ?? "") + (t.level !== undefined ? `.${state.levels[t.level]}` : "");
@@ -303,16 +325,21 @@ function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
       if (e.col === "name") {
         const n = e.text.trim();
         if (e.dest >= 0) { if (!n) errs.set(ck(e.dest, e.col), "name cannot be empty (use ✕ to delete)"); else if (n !== raw(e.dest, "name")) renames.push([e.dest, n]); continue; }
+      } else if (simple && e.col === IC.levels) {
+        if (!parseLevels(e.text, state.levels)) { errs.set(ck(e.dest, e.col), `"${e.text}" is not a level list (e.g. all, V, A1–A4)`); continue; }
+      } else if (simple && e.col === IC.id) {
+        const r = parseConfigCell(kind, e.text, state); if (!r.ok) { errs.set(ck(e.dest, e.col), r.error); continue; }
       } else if (typeof e.col === "number") {
         const r = parseConfigCell(kind, e.text, state, e.dest >= 0 ? e.dest : undefined);
         if (!r.ok && !(kind === "virtuals" && pending.has(e.text.trim().toLowerCase().replace(/\.[a-z]+\d*$/, "")) || kind === "virtuals" && pending.has(e.text.trim().toLowerCase()))) { errs.set(ck(e.dest, e.col), r.error); continue; }
       }
       const cur = touched.get(e.dest) ?? {}; cur[String(e.col)] = e.text.trim(); touched.set(e.dest, cur);
     }
-    const bulk: { name: string; levels: Record<number, string> }[] = [];
+    const bulk: any[] = [];
     for (const [id, ch] of touched) {
       const name = ch.name ?? raw(id, "name");
       if (!name) { if (Object.values(ch).some(Boolean)) Object.keys(ch).forEach((c) => errs.set(ck(id, c === "name" ? "name" : +c), "type a name in this row first")); continue; }
+      if (simple) { bulk.push({ name, ultrixId: (ch[IC.id] ?? raw(id, IC.id)).replace(/^#/, ""), levels: ch[IC.levels] || raw(id, IC.levels) || "all" }); continue; }
       const levels: Record<number, string> = {};
       state.levels.forEach((_: any, l: number) => { levels[l] = ch[String(l)] ?? raw(id, l); });
       if (kind === "virtuals") for (const l in levels) { const v = levels[l]; if (v && !/^\d+$/.test(v)) levels[l] = (parseConfigCell(kind, v, state) as any).value ?? v; }

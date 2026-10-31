@@ -60,8 +60,8 @@ npm run screenshot  # headless Chromium → docs/screenshot-*.png
 
 Everything the operator routes is by **name**. There are three configuration lists:
 
-- **Sources**: logical sources. Each one is a name plus the Ultrix source number for each level (V, A1–A16), e.g. `CAM1 = 21 on V, 21 on A1`.
-- **Destinations**: the same for Ultrix destinations, e.g. `MON 1 = 5 on V and A1`.
+- **Sources**: logical sources. Each one is a name, **one Ultrix ID** (source number) and the **levels** it is used on (default all), e.g. `CAM1 = 21 on all levels`, `MIC3 = 31 on A1–A2`. A source whose levels come from different Ultrix numbers is a Virtual (v0.8).
+- **Destinations**: the same for Ultrix destinations, e.g. `MON 1 = 5 on V, A1`.
 - **Virtuals**: combination sources built from other sources **by name**, with no Ultrix numbers. Each level names a source (or another virtual), and that source's same level is used: `PGM: V = CAM1, A1 = MIC3`. Write `NAME.LEVEL` to take a different level, e.g. `A2 = MIC3.A1`.
 
 Names are unique across Sources and Virtuals. Nothing is taken from discovery except the current crosspoints (tally).
@@ -83,17 +83,17 @@ Names are unique across Sources and Virtuals. Nothing is taken from discovery ex
 ![destinations](docs/screenshot-dests.png)
 ![virtuals](docs/screenshot-virtuals.png)
 
-- Spreadsheet grid with columns `name, V, A1…A16`. Type in any cell, paste a block from Excel (including the name column), or use Ctrl+D. **Blank rows at the bottom create new entries**, and editing the name cell renames. ✕ deletes. A source can't be deleted while virtuals use it or destinations are subscribed.
-- Sources and Destinations level cells take a 1-based Ultrix number. Virtuals level cells take a source name with type-ahead, optionally `NAME.LEVEL`, and show the Ultrix number it resolves to in grey. Cycles are rejected. Clear a cell to unmap that level. Invalid values are flagged and nothing in that batch is saved.
+- Sources and Destinations grids have columns `name, Ultrix ID, Levels` (room for tally ID / UMD label columns later). Virtuals keep `name, V, A1…A16`. Type in any cell, paste a block from Excel (including the name column), or use Ctrl+D. **Blank rows at the bottom create new entries**, and editing the name cell renames. ✕ deletes. A source can't be deleted while virtuals use it or destinations are subscribed.
+- **Ultrix ID** takes a 1-based number; **Levels** takes `all` (or blank) or level names / ranges like `V, A1–A4`. Levels outside the list are unmapped. Virtuals level cells take a source name with type-ahead, optionally `NAME.LEVEL`, and show the Ultrix number it resolves to in grey. Cycles are rejected. Clear a cell to unmap that level. Invalid values are flagged and nothing in that batch is saved.
 - **Export CSV / Import CSV** on each toolbar. Import merges by name unless "replace all" is ticked. Format:
   ```csv
-  name,V,A1,A2,...,A16        (Sources)
-  CAM1,21,21,22
-  MIC3,,31,32
+  name,ultrix_id,levels       (Sources and Destinations)
+  CAM1,21,all
+  MIC3,31,A1–A2
   name,V,A1,A2,...,A16        (Virtuals)
   PGM,CAM1,MIC3,MIC3.A1
   ```
-  Numbers are 1-based. Names may refer to rows further down the file. Comma, semicolon and tab separators are all accepted (Excel in many locales saves `;`).
+  Numbers are 1-based. The old per-level layout (`name,V,A1,…`) is still accepted for Sources/Destinations if each row uses one number; rows with different numbers per level are rejected (use a Virtual, or separate destinations). Names may refer to rows further down the file. Comma, semicolon and tab separators are all accepted (Excel in many locales saves `;`).
 - **Generate 1:1** (Sources and Destinations) creates `SRC 001…` / `DST 001…` entries, each mapping number *n* on every level, for any names that don't exist yet.
 
 ### Configuration: router size
@@ -103,6 +103,13 @@ Names are unique across Sources and Virtuals. Nothing is taken from discovery ex
 The matrix size (sources × destinations, plus the SW-P-08 matrix number) is **configured here, not discovered**: SW-P-08 has no "how big are you" query. Saving re-reads the tally. The page also shows driver stats: the levels that answered the dump, the dump mode used, unknown commands, and a count of **tally entries outside the configured size**. A non-zero count means the size is set too small.
 
 ### Migration
+
+**v0.7 → v0.8 (schema 5): one Ultrix ID per Source / Destination.** On first start:
+- per-level IDs that are all equal simply collapse to one ID (levels kept);
+- a **Source** with different IDs keeps its V ID (or its first level's) on all its levels, and a new Virtual `<name> MIX` reproduces the old mapping (each other level points at a Source with that ID, created as `<name> <level>` if none exists). Follows and virtual references move to `<name> MIX`, so routing is unchanged;
+- a **Destination** with different IDs keeps its V ID, and each differing level becomes its own Destination `<name> <level>` (lock copied).
+
+Every change is listed in a banner at the top of the UI (until dismissed), in the server console (`[migrate v5] …`) and in the route log (`migrate.v5`). The low-level API (`POST /api/vsources`, `PUT …/levels/:l`) still accepts per-level numbers; the grids and CSV enforce one ID.
 
 **v0.3 → v0.4:** old "virtuals" whose levels are all Ultrix numbers become **Sources**. Ones that reference other virtuals become **Virtuals**. In a mixed one, each Ultrix-number level is pointed at the Source that already has that number on that level, or at a new Source named `<name> <level>`. Ids, subscriptions and locks are kept.
 

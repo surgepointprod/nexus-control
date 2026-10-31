@@ -8,7 +8,7 @@ import { Store } from "../engine/store.js";
 import { Swp08Driver } from "../swp08/driver.js";
 import { UltrixSimulator } from "../sim/simulator.js";
 import { Auth } from "./auth.js";
-import { importCsv, importRows, toCsv, Kind, subsToCsv, importSubs, importSubsCsv } from "../engine/csv.js";
+import { importCsv, importRows, applyRows, toCsv, Kind, subsToCsv, importSubs, importSubsCsv } from "../engine/csv.js";
 
 export interface AppConfig {
   routerHost: string; routerPort: number; sources: number; dests: number; levels: number;
@@ -30,6 +30,7 @@ export async function buildApp(cfg: AppConfig) {
   const ensureSim = async (on: boolean) => {
     if (on && !sim) {
       sim = new UltrixSimulator({ sources: cfg.sources, dests: cfg.dests, levels: cfg.levels });
+  for (const n of engine.notices) console.warn(`[migrate v5] ${n}`);
       simPort = await sim.listen(cfg.simPort ?? 8910).catch(() => sim!.listen(0));
       console.log(`[sim] built-in Ultrix simulator on 127.0.0.1:${simPort}`);
     } else if (!on && sim) { await sim.close(); sim = undefined; simPort = undefined; }
@@ -155,7 +156,7 @@ export async function buildApp(cfg: AppConfig) {
     if (!r.ok) reply.code(400); return r;
   });
   app.post("/api/config/:kind/bulk", async (req, reply) => {
-    const b = req.body as any, k = kind(req); const r = k === "subs" ? importSubs(engine, b?.rows ?? [], { actor: user(req) }) : importRows(engine, k, b?.rows ?? [], { replace: false, actor: user(req) });
+    const b = req.body as any, k = kind(req); const r = k === "subs" ? importSubs(engine, b?.rows ?? [], { actor: user(req) }) : applyRows(engine, k, b?.rows ?? [], { replace: false, actor: user(req) });
     if (!r.ok) reply.code(400); return r;
   });
   /** Create 1:1 virtual entries (e.g. "SRC 001" → source 1 on every level) for physical ports not already used. */

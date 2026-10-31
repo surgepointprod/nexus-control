@@ -171,21 +171,26 @@ describe("virtual sources × virtual destinations", () => {
     const bad = importCsv(e, "sources", "name,V,A1\nCAM 1,1,PGM\nCAM 2,99,\n");
     expect(bad.ok).toBe(false); expect((bad as any).errors.join("|")).toMatch(/not an Ultrix source number.*out of range/);
     expect(e.vsources.size).toBe(0);
-    const ok = importCsv(e, "sources", 'name,V,A1,A2\n"CAM, 1",1,2,\nMIC3,,7,5\n');
+    expect((importCsv(e, "sources", "name,V,A1\nCAM 1,1,2\n") as any).errors.join()).toMatch(/one Ultrix ID per source.*Virtual/);
+    const ok = importCsv(e, "sources", 'name,ultrix_id,levels\n"CAM, 1",1,V\nMIC3,5,A1-A2\n');
     expect(ok).toMatchObject({ ok: true, created: 2 });
+    expect(importCsv(e, "sources", "name,V,A1\nMIC3 B,7,7\n")).toMatchObject({ ok: true, created: 1 }); // legacy layout, single number
+    expect(importCsv(e, "sources", "name,ultrix_id,levels\nX,3,A99\n").ok).toBe(false);
     expect(importCsv(e, "virtuals", "name,V,A1\nPGM,12,MIC3\n").ok).toBe(false); // numbers not allowed in virtuals
     expect((importCsv(e, "virtuals", "name,V\nMIC3,CAM\n") as any).errors.join()).toMatch(/already used/);
     const okv = importCsv(e, "virtuals", 'name,V,A1,A2\nPGM,"CAM, 1",MIC3.A2,MIC3\n');
     expect(okv).toMatchObject({ ok: true, created: 1 });
     const pgm = [...e.vsources.values()].find((v) => v.name === "PGM")!;
     expect(pgm.kind).toBe("virtual"); expect(e.resolve(pgm.id, 0)).toBe(0); expect(e.resolve(pgm.id, 1)).toBe(4); expect(e.resolve(pgm.id, 2)).toBe(4);
+    expect(parseCsv(toCsv(e, "sources"))).toEqual([["name", "ultrix_id", "levels"], ["CAM, 1", "1", "V"], ["MIC3", "5", "A1, A2"], ["MIC3 B", "7", "V, A1"]]);
     expect(parseCsv(toCsv(e, "virtuals"))[1]).toEqual(["PGM", "CAM, 1", "MIC3.A2", "MIC3", ...Array(14).fill("")]);
     expect(toCsv(e, "sources")).not.toMatch(/PGM/);
-    expect(importCsv(e, "dests", "name\tV\tA1\nMON 1\t3\t4\nMON 2\t5\t\n")).toMatchObject({ ok: true, created: 2 });
-    expect(importCsv(e, "dests", "name,V\nMON 1,7\n")).toMatchObject({ ok: true, created: 0, updated: 1 });
-    expect([...e.vdests.values()][0].levels).toEqual({ 0: 6, 1: 3 });
-    const csv = toCsv(e, "sources"); expect(parseCsv(csv)[1].slice(0, 4)).toEqual(["CAM, 1", "1", "2", ""]);
-    expect(importCsv(e, "dests", "name,V\nMON 1,abc\n").ok).toBe(false);
+    expect(importCsv(e, "dests", "name\tultrix_id\tlevels\nMON 1\t3\tV, A1\nMON 2\t5\t\n")).toMatchObject({ ok: true, created: 2 });
+    expect(importCsv(e, "dests", "name,ultrix_id,levels\nMON 1,7,V\n")).toMatchObject({ ok: true, created: 0, updated: 1 });
+    expect([...e.vdests.values()][0].levels).toEqual({ 0: 6 });
+    expect(Object.keys([...e.vdests.values()][1].levels)).toHaveLength(17);
+    expect(importCsv(e, "dests", "name,ultrix_id\nMON 1,abc\n").ok).toBe(false);
+    expect(importCsv(e, "dests", "name,V,A1\nMON 3,1,2\n").ok).toBe(false);
   });
 
   it("migrates a v1 database: physical dests/sources become 1:1 virtual entries, locks move to the virtual dest", async () => {
@@ -209,10 +214,35 @@ describe("virtual sources × virtual destinations", () => {
     const m = new Engine(s2, r, { sources: 16, dests: 4, levels: 17 });
     const by = (n: string) => [...m.vsources.values()].find((v) => v.name === n)!;
     expect(by("CAM1").kind).toBe("source"); expect(by("MIC3").kind).toBe("source"); expect(by("PGM").kind).toBe("virtual");
-    expect(by("MIX").kind).toBe("virtual"); expect(by("MIX").levels[0]).toEqual({ t: "v", id: 1 }); // reused CAM1's V
+    expect(by("MIX").kind).toBe("virtual"); expect(by("MIX").levels[0]).toEqual({ t: "v", id: by("CAM1 MIX").id }); // CAM1 was mixed → v5 moved refs to its MIX
     expect(by("MIX A1")).toMatchObject({ kind: "source", levels: { 1: { t: "p", port: 9 } } }); // created for the orphan number
-    expect(m.resolve(by("MIX").id, 1)).toBe(9);
-    const again = new Engine(s2, r, { sources: 16, dests: 4, levels: 17 }); expect(again.vsources.size).toBe(5);
+    expect(m.resolve(by("MIX").id, 1)).toBe(9); expect(m.resolve(by("MIX").id, 0)).toBe(0);
+    expect(by("CAM1").levels).toEqual({ 0: { t: "p", port: 0 }, 1: { t: "p", port: 0 } }); // v5: one Ultrix ID (its V)
+    expect(by("PGM").levels[0]).toEqual({ t: "v", id: by("CAM1 MIX").id }); expect(m.resolve(by("PGM").id, 0)).toBe(0);
+    const again = new Engine(s2, r, { sources: 16, dests: 4, levels: 17 }); expect(again.vsources.size).toBe(7); expect(again.notices).toEqual([]);
+  });
+
+  it("migrates v4 → v5: equal per-level Ultrix IDs collapse, mixed sources get a MIX virtual, mixed destinations split", async () => {
+    const s4 = await Store.open();
+    s4.run("INSERT INTO setting VALUES ('schema_version','4')");
+    s4.run("INSERT INTO virtual_source (id, name, kind) VALUES (1,'CAM1','source'),(2,'CAM2','source'),(3,'MIC7','source'),(4,'PGM','virtual')");
+    s4.run("INSERT INTO vsource_level (vs_id, level, kind, ref) VALUES (1,0,'p',0),(1,1,'p',0),(2,0,'p',1),(2,1,'p',6),(2,2,'p',8),(3,1,'p',6),(4,0,'v',2)");
+    s4.run("INSERT INTO virtual_dest VALUES (1,'MON1'),(2,'MON2')");
+    s4.run("INSERT INTO vdest_level VALUES (1,0,0),(1,1,0),(2,0,1),(2,1,3)");
+    s4.run("INSERT INTO subscription VALUES (0,1,2,'ok')"); s4.run("INSERT INTO vlock VALUES (2,'lock','bob')");
+    const m = new Engine(s4, r, { sources: 16, dests: 4, levels: 3 });
+    const by = (n: string) => [...m.vsources.values()].find((v) => v.name === n)!;
+    expect(by("CAM1").levels).toEqual({ 0: { t: "p", port: 0 }, 1: { t: "p", port: 0 } });
+    expect(by("CAM2").levels).toEqual({ 0: { t: "p", port: 1 }, 1: { t: "p", port: 1 }, 2: { t: "p", port: 1 } });
+    const mix = by("CAM2 MIX");
+    expect(mix.levels).toEqual({ 0: { t: "v", id: by("CAM2").id }, 1: { t: "v", id: by("MIC7").id }, 2: { t: "v", id: by("CAM2 A2").id } });
+    expect([0, 1, 2].map((l) => m.resolve(mix.id, l))).toEqual([1, 6, 8]);
+    expect(m.subs.get("0:1")).toBe(mix.id); expect(by("PGM").levels[0]).toEqual({ t: "v", id: mix.id });
+    const d = [...m.vdests.values()];
+    expect(d.map((x) => [x.name, x.levels])).toEqual([["MON1", { 0: 0, 1: 0 }], ["MON2", { 0: 1 }], ["MON2 A1", { 1: 3 }]]);
+    expect(m.locks.get(d[2].id)).toEqual({ mode: "lock", owner: "bob" });
+    expect(m.notices).toHaveLength(2); expect(m.notices[0]).toMatch(/CAM2.*V=#2, A1=#7, A2=#9.*CAM2 MIX/);
+    const again = new Engine(s4, r, { sources: 16, dests: 4, levels: 3 }); expect(again.notices).toEqual([]); expect(again.vdests.size).toBe(3);
   });
 
   it("virtual sources: level override, unique names across kinds, repoint reroutes subscribers", async () => {

@@ -1,6 +1,8 @@
-// CSV import/export for the configuration tables. Format (header required):
-//   name,V,A1,…,A16
-// Sources (logical): each cell a physical Ultrix source number (1-based) or blank.
+// CSV import/export for the configuration tables (header required).
+// Sources / Destinations (v0.8):  name,ultrix_id,levels   — ONE Ultrix number (1-based) used on every level in
+//   "levels" ("all" or e.g. "V, A1–A4"). Mixed per-level numbers belong in a Virtual. The legacy per-level format
+//   (name,V,A1,…) is still accepted on import when each row uses a single number.
+// Virtuals:  name,V,A1,…,A16
 // Virtuals (combinations): each cell a source / virtual NAME, optionally NAME.LEVEL (e.g. MIC3.A1) to take a
 //   different level of it; blank = level not provided. Destinations: Ultrix destination number (1-based) or blank.
 // Comma, semicolon or tab separated.
@@ -38,11 +40,37 @@ export function parseCsv(text: string): string[][] {
 
 const esc = (s: string) => (/[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
+/** A source / destination's single Ultrix number (0-based) and the levels it is mapped on. */
+export function simpleOf(e: Engine, kind: "sources" | "dests", id: number): { port?: number; levels: number[]; mixed: boolean } {
+  const v: any = kind === "dests" ? e.vdests.get(id) : e.vsources.get(id); const ports = new Set<number>(); const levels: number[] = [];
+  for (const [l, t] of Object.entries(v?.levels ?? {}) as [string, any][]) { const p = kind === "dests" ? t : t.t === "p" ? t.port : undefined; if (p === undefined) continue; ports.add(p); levels.push(+l); }
+  return { port: v?.levels[0] !== undefined ? (kind === "dests" ? v.levels[0] : v.levels[0].port) : [...ports][0], levels: levels.sort((a, b) => a - b), mixed: ports.size > 1 };
+}
+export interface SimpleRow { name: string; ultrixId: string; levels?: string }
+/** {name, ultrixId, levels:"all"|"V, A1–A4"} → the per-level row importRows works on (levels outside the set are unmapped). */
+export function expandSimple(e: Engine, rows: SimpleRow[]): { rows: ImportRow[]; errors: string[] } {
+  const errors: string[] = [];
+  const out = rows.map((r, i) => {
+    const id = String(r.ultrixId ?? "").trim().replace(/^#/, ""); const ls = parseCarries(e, String(r.levels ?? ""));
+    if (typeof ls === "string") { errors.push(`row ${i + 1} "${r.name}": ${ls}`); return { name: r.name, levels: {} }; }
+    return { name: r.name, levels: Object.fromEntries(e.levels.map((_, l) => [l, id && ls.includes(l) ? id : ""])) };
+  });
+  return { rows: out, errors };
+}
+const isSimple = (rows: any[]) => rows.some((r) => r && "ultrixId" in r);
+/** bulk/import entry point: accepts simple rows for sources/dests or per-level rows. */
+export function applyRows(e: Engine, kind: Kind, rows: any[], opts: { replace?: boolean; actor?: string } = {}) {
+  if (kind !== "virtuals" && isSimple(rows)) { const x = expandSimple(e, rows); if (x.errors.length) return { ok: false as const, errors: x.errors }; rows = x.rows; }
+  return importRows(e, kind, rows, opts);
+}
+
 export function toCsv(e: Engine, kind: Kind): string {
+  if (kind !== "virtuals") {
+    const rows = poolOf(e, kind).map((v) => { const s = simpleOf(e, kind, v.id); return [v.name, s.port === undefined ? "" : String(s.port + 1), s.levels.length ? carriesText(e, s.levels) : ""]; });
+    return [["name", "ultrix_id", "levels"], ...rows].map((r) => r.map(esc).join(",")).join("\n") + "\n";
+  }
   const head = ["name", ...e.levels];
-  const rows = kind === "dests"
-    ? [...e.vdests.values()].map((v) => [v.name, ...e.levels.map((_, l) => (v.levels[l] === undefined ? "" : String(v.levels[l] + 1)))])
-    : (poolOf(e, kind) as VSource[]).map((v) => [v.name, ...e.levels.map((_, l) => { const t = v.levels[l]; return !t ? "" : refText(e, t); })]);
+  const rows = (poolOf(e, kind) as VSource[]).map((v) => [v.name, ...e.levels.map((_, l) => { const t = v.levels[l]; return !t ? "" : refText(e, t); })]);
   return [head, ...rows].map((r) => r.map(esc).join(",")).join("\n") + "\n";
 }
 
@@ -71,6 +99,10 @@ export function importRows(e: Engine, kind: Kind, rows: ImportRow[], opts: { rep
         if (n < 1 || n > max) errors.push(`row ${i + 1} "${r.name}" ${L}: ${kind === "dests" ? "destination" : "source"} ${n} out of range (1–${max})`);
       } else errors.push(`row ${i + 1} "${r.name}" ${L}: "${v}" is not ${kind === "dests" ? "a destination" : "an Ultrix source"} number${kind === "sources" ? " (combinations of other sources go under Virtuals)" : ""}`);
     }
+  });
+  if (kind !== "virtuals") rows.forEach((r, i) => {
+    const vals = new Set(Object.values(r.levels).map((x) => x.trim()).filter(Boolean));
+    if (vals.size > 1) errors.push(`row ${i + 1} "${r.name}": one Ultrix ID per ${kind === "dests" ? "destination" : "source"} (got ${[...vals].join(", ")}) — ${kind === "dests" ? "split it into separate destinations" : "use a Virtual for mixed levels"}`);
   });
   if (opts.replace) for (const [n, id] of existing) if (!names.has(n)) {
     if (kind !== "dests") {
@@ -114,7 +146,11 @@ export function importRows(e: Engine, kind: Kind, rows: ImportRow[], opts: { rep
 export function importCsv(e: Engine, kind: Kind, text: string, opts: { replace?: boolean; actor?: string } = {}) {
   const rows = parseCsv(text);
   if (!rows.length) return { ok: false as const, errors: ["empty CSV"] };
-  const head = rows[0].map((h) => h.trim().toLowerCase());
+  const head = rows[0].map((h) => h.trim().toLowerCase().replace(/[\s-]+/g, "_"));
+  if (head[0] === "name" && kind !== "virtuals" && (head.includes("ultrix_id") || head.includes("id"))) {
+    const ci = head.includes("ultrix_id") ? head.indexOf("ultrix_id") : head.indexOf("id"), li = head.indexOf("levels");
+    return applyRows(e, kind, rows.slice(1).map((r) => ({ name: r[0] ?? "", ultrixId: r[ci] ?? "", levels: li >= 0 ? r[li] ?? "" : "" })), opts);
+  }
   if (head[0] !== "name") return { ok: false as const, errors: [`first column header must be "name" (got "${rows[0][0]}")`] };
   const cols = head.slice(1).map((h) => e.levels.findIndex((l) => l.toLowerCase() === h));
   const bad = head.slice(1).filter((_, i) => cols[i] < 0 && head[i + 1] !== "");

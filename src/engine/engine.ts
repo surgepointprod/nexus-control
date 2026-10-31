@@ -13,7 +13,7 @@ export interface VSource { id: number; name: string; kind: SourceKind; levels: R
 export interface VDest { id: number; name: string; levels: Record<number, number> }
 export interface Lock { mode: "lock" | "protect"; owner: string }
 export interface VTakeResult { followed?: { level: number; dest: number }[]; routed: { level: number; dest: number; src: number }[]; held: { level: number; reason: string }[]; skipped: { level: number; reason: string }[] }
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 export type Policy = "flag" | "follow" | "reassert";
 export interface RouterPort { connectXpt(level: number, dest: number, src: number): Promise<void>; interrogate?(level: number, dest: number): Promise<void> }
 export interface TakeResult { routed: { level: number; src: number }[]; held: { level: number; reason: string }[]; unresolved: number[] }
@@ -81,6 +81,69 @@ export class Engine extends EventEmitter {
     for (const r of this.store.all("SELECT id, name FROM virtual_dest")) { this.vdests.set(r.id, { id: r.id, name: r.name, levels: {} }); this.nextVd = Math.max(this.nextVd, r.id + 1); }
     for (const r of this.store.all("SELECT * FROM vdest_level")) { const v = this.vdests.get(r.vd_id); if (v) v.levels[r.level] = r.dest; }
     for (const r of this.store.all("SELECT * FROM vlock")) this.locks.set(r.vd_id, { mode: r.mode, owner: r.owner });
+    if (ver && ver < 5) this.migrateV5();
+  }
+
+  /** Human-readable notes from the last schema migration (shown once in the UI and logged). */
+  notices: string[] = [];
+
+  /**
+   * v4 → v5: Sources and Destinations carry ONE Ultrix ID (used on every level they are mapped on).
+   * Equal per-level IDs simply collapse. A Source with differing IDs keeps its V ID (or its first level's) on all its
+   * levels, and a new Virtual "<name> MIX" captures the old mixed mapping (other levels point at a Source with that
+   * ID, created as "<name> <level>" if none exists); follows and virtual references move to the MIX virtual so routing
+   * is unchanged. A Destination with differing IDs keeps its V ID; each differing level becomes its own Destination
+   * "<name> <level>" (mapped on that level only, lock copied).
+   */
+  private migrateV5() {
+    const notes: string[] = [];
+    const L = (l: number) => this.levels[l];
+    const portOf = (t?: Target) => t?.t === "p" ? t.port : undefined;
+    const srcNames = () => new Set([...this.vsources.values()].map((x) => x.name.toLowerCase()));
+    const uniq = (name: string, taken: Set<string>) => { let n = name; while (taken.has(n.toLowerCase())) n += "'"; return n; };
+    this.store.tx(() => {
+      const db = this.store.db;
+      const setLevel = (vs: number, l: number, t: Target) => { db.run("DELETE FROM vsource_level WHERE vs_id=? AND level=?", [vs, l]); db.run("INSERT INTO vsource_level (vs_id, level, kind, ref, from_level) VALUES (?,?,?,?,?)", [vs, l, t.t, t.t === "p" ? t.port : t.id, t.t === "v" ? t.level ?? null : null]); this.vsources.get(vs)!.levels[l] = t; };
+      const newSource = (name: string, kind: SourceKind) => { const v: VSource = { id: this.nextVs++, name, kind, levels: {} }; db.run("INSERT INTO virtual_source (id, name, kind) VALUES (?,?,?)", [v.id, name, kind]); this.vsources.set(v.id, v); return v; };
+      for (const v of [...this.vsources.values()]) {
+        if (v.kind !== "source") continue;
+        const ent = Object.entries(v.levels).map(([l, t]) => [+l, portOf(t)] as [number, number | undefined]).filter(([, p]) => p !== undefined) as [number, number][];
+        if (new Set(ent.map(([, p]) => p)).size <= 1) continue;
+        const keep = portOf(v.levels[0]) ?? ent[0][1];
+        const mix = newSource(uniq(`${v.name} MIX`, srcNames()), "virtual");
+        const made: string[] = [];
+        for (const [l, p] of ent) {
+          if (p === keep) { setLevel(mix.id, l, { t: "v", id: v.id }); continue; }
+          let s = [...this.vsources.values()].find((x) => x.kind === "source" && x.id !== v.id && portOf(x.levels[l]) === p && Object.values(x.levels).every((t) => portOf(t) === p));
+          if (!s) { s = newSource(uniq(`${v.name} ${L(l)}`, srcNames()), "source"); setLevel(s.id, l, { t: "p", port: p }); made.push(`${s.name} (#${p + 1} on ${L(l)})`); }
+          setLevel(mix.id, l, { t: "v", id: s.id });
+        }
+        for (const [l] of ent) setLevel(v.id, l, { t: "p", port: keep });
+        // keep routing identical: whatever followed / referenced the old mixed source now follows the MIX virtual
+        let moved = 0;
+        for (const [k, id] of this.subs) if (id === v.id) { this.subs.set(k, mix.id); const [d, l] = k.split(":"); db.run("UPDATE subscription SET vs_id=? WHERE dest=? AND level=?", [mix.id, +d, +l]); moved++; }
+        for (const x of this.vsources.values()) if (x.id !== mix.id) for (const [l, t] of Object.entries(x.levels)) if (t.t === "v" && t.id === v.id) { setLevel(x.id, +l, { ...t, id: mix.id }); moved++; }
+        notes.push(`Source "${v.name}" had mixed Ultrix IDs (${ent.map(([l, p]) => `${L(l)}=#${p + 1}`).join(", ")}): now #${keep + 1} on all its levels; Virtual "${mix.name}" keeps the old mapping${made.length ? `, new source(s) ${made.join(", ")}` : ""}${moved ? `; ${moved} follow(s)/reference(s) moved to "${mix.name}"` : ""}.`);
+      }
+      const dnames = new Set([...this.vdests.values()].map((x) => x.name.toLowerCase()));
+      for (const d of [...this.vdests.values()]) {
+        const ent = Object.entries(d.levels).map(([l, p]) => [+l, p] as [number, number]);
+        if (new Set(ent.map(([, p]) => p)).size <= 1) continue;
+        const keep = d.levels[0] ?? ent[0][1]; const made: string[] = [];
+        for (const [l, p] of ent) {
+          if (p === keep) continue;
+          const nd: VDest = { id: this.nextVd++, name: uniq(`${d.name} ${L(l)}`, dnames), levels: { [l]: p } }; dnames.add(nd.name.toLowerCase());
+          db.run("INSERT INTO virtual_dest VALUES (?,?)", [nd.id, nd.name]); db.run("INSERT INTO vdest_level VALUES (?,?,?)", [nd.id, l, p]);
+          const lk = this.locks.get(d.id); if (lk) { this.locks.set(nd.id, { ...lk }); db.run("INSERT OR REPLACE INTO vlock VALUES (?,?,?)", [nd.id, lk.mode, lk.owner]); }
+          this.vdests.set(nd.id, nd); made.push(`${nd.name} (#${p + 1})`);
+          delete d.levels[l]; db.run("DELETE FROM vdest_level WHERE vd_id=? AND level=?", [d.id, l]);
+        }
+        notes.push(`Destination "${d.name}" had mixed Ultrix IDs (${ent.map(([l, p]) => `${L(l)}=#${p + 1}`).join(", ")}): keeps #${keep + 1}; split out ${made.join(", ")}.`);
+      }
+      db.run("INSERT OR REPLACE INTO setting VALUES ('schema_version', ?)", [String(SCHEMA_VERSION)]);
+    });
+    this.notices = notes;
+    this.log("system", "migrate.v5", { ultrixId: "single per source/destination", changes: notes });
   }
 
   /**
@@ -534,7 +597,7 @@ export class Engine extends EventEmitter {
     return {
       size: this.size, levels: this.levels, tally: this.tally, policy: this.policy, routerUp: this.routerUp,
       vsources: [...this.vsources.values()], vdests: [...this.vdests.values()], matrix: this.matrix, outOfRange: this.outOfRange,
-      subs: Object.fromEntries(this.subs), diverged: [...this.diverged],
+      subs: Object.fromEntries(this.subs), diverged: [...this.diverged], notices: this.notices,
       locks: Object.fromEntries(this.locks), pending: [...this.pending.keys()],
     };
   }
