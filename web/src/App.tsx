@@ -149,7 +149,7 @@ function Main() {
       {T("conn", "Router connection")}
           </div>
           <label className={`toggle ${direct ? "direct-on" : ""}`} title="Off: typing queues routes and TAKE fires them. On: Enter routes immediately."><input type="checkbox" data-testid="direct-toggle" checked={direct} onChange={(e) => { setDirect(e.target.checked); setPresets(new Map()); }} /> Direct routing</label>
-        {direct && <span className="direct-badge" data-testid="direct-badge">● DIRECT ROUTING — Enter routes immediately</span>}
+        {direct && <span className="direct-badge" data-testid="direct-badge">● DIRECT ROUTING ENABLED ●</span>}
       <label>External change policy <select value={state.policy} onChange={(e) => api("PUT", "/api/policy", { policy: e.target.value })}>
         <option value="flag">flag</option><option value="follow">follow</option><option value="reassert">reassert</option></select></label>
           <button onClick={logout}>Sign out</button>
@@ -266,7 +266,7 @@ function CfgToolbar({ kind, state, setMsg }: any) {
       if (!confirm(`Create 1:1 ${label} for all ${kind === "sources" ? state.size.sources : state.size.dests} ports? Existing names are kept.`)) return;
       try { report(await api("POST", `/api/config/${kind}/generate`, {})); } catch (x: any) { setMsg({ text: x.message, error: true }); }
     }}>Generate 1:1</button>}
-    <span className="hint">{kind === "subs" ? "Spreadsheet: name, description, carries (all, or levels like V, A1–A4); paste from Excel works · route into a bus from its BUS row on the Routing grid · destinations that take a bus follow whatever is routed into it" : <>Spreadsheet: type in a cell, paste a block from Excel (name + V…A16 columns), Ctrl+D fill down · blank rows at the bottom create new entries · {kind === "sources" ? "levels take the Ultrix source number (1-based)" : kind === "dests" ? "levels take the Ultrix destination number (1-based)" : "levels take a source, virtual or bus name (type-ahead) · NAME.A1 takes another level of it · blank V/A… = not provided"}</>}</span>
+    
   </>;
 }
 

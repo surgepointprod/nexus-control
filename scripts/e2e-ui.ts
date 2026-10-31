@@ -40,6 +40,7 @@ try {
   if (await page.isChecked("[data-testid=direct-toggle]") || await page.$("[data-testid=direct-badge]")) throw new Error("direct routing should be off by default");
   await page.check("[data-testid=direct-toggle]"); await page.waitForSelector("[data-testid=direct-badge]");
   await page.reload(); await page.waitForSelector("[data-testid=direct-badge]", { timeout: 8000 });
+  if ((await page.textContent("[data-testid=direct-badge]"))!.trim() !== "● DIRECT ROUTING ENABLED ●") throw new Error("direct badge text");
   const cr = await page.$eval("[data-testid=footer-credit] a", (a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")].join("|"));
   if (cr !== "Surge Point Productions|https://www.surgepointproductions.com|_blank|noopener") throw new Error("credit link: " + cr);
   if (!(await page.$("link[rel=icon][href='/favicon.svg']")) || !(await page.$("link[rel=apple-touch-icon]"))) throw new Error("favicon links missing");

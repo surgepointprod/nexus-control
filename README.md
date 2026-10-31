@@ -111,7 +111,7 @@ An existing v1 database is migrated on start. Every physical destination that ap
 ## Routing mode and alerts (v0.5)
 
 - **Pending mode is the default.** Typing in the grid queues queued routes (yellow cells). **TAKE** (or Ctrl+Enter) fires them.
-- **Direct routing** is a toggle in the header and is off by default. When it is on, Enter routes immediately and a red **● DIRECT ROUTING** badge stays visible. The choice is saved per browser in `localStorage.routingMode`.
+- **Direct routing** is a toggle in the sidebar and is off by default. When it is on, Enter routes immediately and a red **● DIRECT ROUTING ENABLED ●** badge stays visible. The choice is saved per browser in `localStorage.routingMode`.
 - **Alerts are grouped.** The server coalesces alerts for about 600 ms (`alertWindowMs`), so you get one alert per destination per event, with level ranges. For example: `DST 005 diverged on 17 levels (V, A1–A16) — changed outside Nexus Control …` or `DST 005: route not confirmed on V, A1–A16`. When the same alert repeats it gets a ×n count badge. Expand **n levels** to see each level.
 - TAKE summaries group held and skipped levels by reason, as ranges.
 - **Rename:** the product is now Nexus Control (package `nexus-control`). The database path (`data/surge.db`) and the saved login key are unchanged, so existing data and sessions carry over.
