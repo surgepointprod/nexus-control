@@ -206,7 +206,7 @@ All ports and levels are 0-based in the API; the UI shows them 1-based.
 ## UI (v0.7)
 
 - **Left sidebar** replaces the top bar: navigation (Routing; Configuration → Sources, Destinations, Virtuals, Buses, Router size, Router connection), router status, the Direct routing toggle and the external-change policy at the top; diverged routes, alerts, the legend and a **keyboard shortcuts** list scroll underneath. `«` collapses it (remembered per browser).
-- **Queued vs pending:** routes you type are **queued** (yellow) until you press **TAKE** (Ctrl+⏎) or **Clear queued**; a route sent to the router and awaiting confirmation is **pending** (⏳). Turn on Direct routing to skip the queue.
+- **Queued vs pending:** routes you type are **queued** (yellow) until you press **TAKE** (Ctrl+⏎) or **Clear**; a route sent to the router and awaiting confirmation is **pending** (⏳). Turn on Direct routing (sidebar toggle) to skip the queue; the red **● DIRECT ROUTING ENABLED ●** badge then replaces TAKE in the routing toolbar.
 - **Fonts:** IBM Plex Sans (UI) and IBM Plex Mono (port numbers, ids, code), self-hosted via `@fontsource` so the app works with no internet. Change them in one place: `--ui-font` / `--mono-font` at the top of `web/src/style.css`.
 - **Icon:** `web/public/favicon.svg` (crosspoint grid with a lit node) plus PNG fallbacks; regenerate them with `npx tsx scripts/render-icon.ts`.
 

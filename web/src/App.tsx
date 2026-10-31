@@ -149,7 +149,6 @@ function Main() {
       {T("conn", "Router connection")}
           </div>
           <label className={`toggle ${direct ? "direct-on" : ""}`} title="Off: typing queues routes and TAKE fires them. On: Enter routes immediately."><input type="checkbox" data-testid="direct-toggle" checked={direct} onChange={(e) => { setDirect(e.target.checked); setPresets(new Map()); }} /> Direct routing</label>
-        {direct && <span className="direct-badge" data-testid="direct-badge">● DIRECT ROUTING ENABLED ●</span>}
       <label>External change policy <select value={state.policy} onChange={(e) => api("PUT", "/api/policy", { policy: e.target.value })}>
         <option value="flag">flag</option><option value="follow">follow</option><option value="reassert">reassert</option></select></label>
           <button onClick={logout}>Sign out</button>
@@ -162,7 +161,8 @@ function Main() {
       <div className="bar">
       {tab === "grid" && <>
         <input placeholder="filter destinations" value={destQ} onChange={(e) => setDestQ(e.target.value)} />
-        {presetMode && <><button className="primary" disabled={!presets.size} onClick={take}>TAKE {presets.size || ""} (Ctrl+⏎)</button><button disabled={!presets.size} onClick={() => setPresets(new Map())}>Clear queued</button></>}
+        {presetMode && <><button className="primary" disabled={!presets.size} onClick={take}>TAKE {presets.size || ""} (Ctrl+⏎)</button><button disabled={!presets.size} onClick={() => setPresets(new Map())}>Clear</button></>}
+        {!presetMode && <span className="direct-badge" data-testid="direct-badge">● DIRECT ROUTING ENABLED ●</span>}
       </>}
       {(tab === "sources" || tab === "dests" || tab === "virtuals" || tab === "subs") && <CfgToolbar kind={tab} state={state} setMsg={setMsg} />}
       <span className={`msg ${msg.error ? "error" : ""}`} data-testid="msg">{msg.text}</span>

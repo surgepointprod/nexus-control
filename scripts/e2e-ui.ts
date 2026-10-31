@@ -41,6 +41,7 @@ try {
   await page.check("[data-testid=direct-toggle]"); await page.waitForSelector("[data-testid=direct-badge]");
   await page.reload(); await page.waitForSelector("[data-testid=direct-badge]", { timeout: 8000 });
   if ((await page.textContent("[data-testid=direct-badge]"))!.trim() !== "● DIRECT ROUTING ENABLED ●") throw new Error("direct badge text");
+  if (!(await page.$(".content .bar [data-testid=direct-badge]")) || await page.$("[data-testid=sidebar] [data-testid=direct-badge]") || await page.$(".content .bar button.primary")) throw new Error("direct badge should replace TAKE in the routing toolbar");
   const cr = await page.$eval("[data-testid=footer-credit] a", (a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")].join("|"));
   if (cr !== "Surge Point Productions|https://www.surgepointproductions.com|_blank|noopener") throw new Error("credit link: " + cr);
   if (!(await page.$("link[rel=icon][href='/favicon.svg']")) || !(await page.$("link[rel=apple-touch-icon]"))) throw new Error("favicon links missing");
@@ -48,7 +49,7 @@ try {
   await page.click("[data-testid=nav-toggle]"); await page.waitForSelector("[data-testid=tab-sources]");
   ok("sidebar collapses and expands; favicon + apple-touch-icon linked");
   ok("footer credit 'Nexus Control by Surge Point Productions' links out in a new tab (rel=noopener)");
-  ok("queued mode is the default; Direct routing toggle shows a red badge and is remembered after reload (localStorage)");
+  ok("queued mode is the default; Direct routing toggle replaces TAKE with a red badge in the toolbar and is remembered after reload (localStorage)");
 
   await page.click(cellSel(VD[0], 0)); await page.keyboard.type("s"); await page.waitForSelector(".se input"); await page.keyboard.type("rc 01", { delay: 10 });
   const hi = await page.textContent(".se-list li.hi");
