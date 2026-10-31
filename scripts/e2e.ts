@@ -75,7 +75,7 @@ try {
   for (const d of [50, 51]) fd.push(await s.call("POST", "/api/vdests", { name: `FOL ${d}`, levels: { 0: d, 1: d } }));
   for (const vd of fd) await s.call("POST", "/api/take", { vdest: vd.id, vsource: bus.id });
   st = await s.call("GET", "/api/state");
-  assert(st.vsources.find((v: any) => v.id === bus.id).carries.length === 17 && st.subs["50:0"] === bus.id && st.subs["51:1"] === bus.id, "subscription created (carries all 17 levels); destinations follow it while still empty");
+  assert(st.vsources.find((v: any) => v.id === bus.id).carries.length === 17 && st.subs["50:0"] === bus.id && st.subs["51:1"] === bus.id, "bus created (carries all 17 levels); destinations follow it while still empty");
   await s.call("POST", "/api/take", { bus: bus.id, vsource: s1.id });
   await waitFor(() => [50, 51].every((d) => s.sim.xpt[0][d] === 60 && s.sim.xpt[1][d] === 61), 3000, "bus route");
   ok("routing S1 into PGM BUS reroutes every following destination per level");
@@ -85,7 +85,7 @@ try {
   await waitFor(() => events.some((e) => e.type === "event" && /not following PGM BUS/.test(e.event.message ?? "")), 2000, "held alert").catch(() => {});
   assert(rb.heldDests.length === 2 && s.sim.xpt[0][51] === 60 && events.some((e) => e.type === "event" && /held on .* not following PGM BUS → S2/.test(e.event.message ?? "")), "locked follower held (one grouped alert), others rerouted");
   let inUse: any; try { await s.call("DELETE", `/api/vsources/${bus.id}`); } catch (e) { inUse = e; }
-  assert(inUse?.status === 409 && /in use/.test(inUse.message), "deleting a subscription in use is refused with a warning (409)");
+  assert(inUse?.status === 409 && /in use/.test(inUse.message), "deleting a bus in use is refused with a warning (409)");
   await s.call("DELETE", `/api/vsources/${bus.id}?force=1`);
   st = await s.call("GET", "/api/state");
   assert(!st.vsources.some((v: any) => v.id === bus.id) && st.subs["50:0"] === undefined && s.sim.xpt[0][50] === 70, "force delete releases followers and keeps their routes");

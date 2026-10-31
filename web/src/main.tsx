@@ -1,6 +1,10 @@
 import { createRoot } from "react-dom/client";
 import { ModuleRegistry, AllCommunityModule } from "ag-grid-community";
 import { App } from "./App";
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/500.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "@fontsource/ibm-plex-mono/400.css";
 import "./style.css";
 ModuleRegistry.registerModules([AllCommunityModule]);
 createRoot(document.getElementById("root")!).render(<App />);

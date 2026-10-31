@@ -4,9 +4,9 @@ export type Target = { t: "p"; port: number } | { t: "v"; id: number; level?: nu
 export interface VSource { id: number; name: string; kind?: "source" | "virtual" | "bus"; levels: Record<number, Target>; description?: string; carries?: number[] }
 export type CfgKind = "sources" | "dests" | "virtuals" | "subs";
 const isBus = (v: VSource) => v.kind === "bus";
-/** badge kind: SRC (source), VIRT (virtual), SUB (subscription) */
+/** badge kind: SRC (source), VIRT (virtual), BUS (bus) */
 export const badgeKind = (v?: VSource): "src" | "vs" | "sub" => v?.kind === "virtual" ? "vs" : v?.kind === "bus" ? "sub" : "src";
-export const BADGE = { src: "SRC", vs: "VIRT", sub: "SUB" } as const;
+export const BADGE = { src: "SRC", vs: "VIRT", sub: "BUS" } as const;
 const isVirtual = (v: VSource) => v.kind === "virtual";
 export interface VDest { id: number; name: string; levels: Record<number, number> }
 export interface NameState { vsources: VSource[]; levels: string[]; vdests?: VDest[]; size?: { sources: number; dests: number } }

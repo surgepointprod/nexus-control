@@ -3,7 +3,7 @@ import { AgGridReact, CustomCellEditorProps } from "ag-grid-react";
 import { themeQuartz, colorSchemeDark, ColDef, GridApi } from "ag-grid-community";
 import { BADGE, Col, Entry, NameState, suggest, parseClipboard, pasteEntries, fillDown, Suggestion } from "./routing";
 
-export const theme = themeQuartz.withPart(colorSchemeDark).withParams({ fontSize: 12, rowHeight: 28, headerHeight: 30, spacing: 4 });
+export const theme = themeQuartz.withPart(colorSchemeDark).withParams({ fontSize: 12, rowHeight: 28, headerHeight: 30, spacing: 4, fontFamily: "var(--ui-font)" });
 
 export interface CellView { text: string; value?: string; sub?: string; subKind?: "src" | "vs" | "sub"; under?: string; title?: string; diverged?: boolean; pending?: boolean; lock?: "lock" | "protect"; muted?: boolean; unmapped?: boolean; nolvl?: boolean; port?: string }
 export interface GridCol { id: Col; header: string; pinned?: boolean; width?: number; editable?: boolean; suggest?: boolean; placeholder?: string }
@@ -106,12 +106,12 @@ export function SpreadGrid(props: Props) {
         return ["xc", v.sub ? (v.subKind === "src" ? "sub srcsub" : v.subKind === "sub" ? "sub bussub" : "sub") : "", v.diverged ? "div" : "", v.pending ? "pend" : "", v.lock ? "lock" : "", v.muted ? "muted" : "", v.unmapped ? "unmapped" : "", v.nolvl ? "nolvl" : "", c.id === "name" ? "namecol" : "",
           presets.has(k) ? "preset" : "", errors.has(k) ? "err" : "", inSel(p.rowIndex!, c.id) ? "sel" : "", c.id === "all" ? "allcol" : ""].filter(Boolean);
       },
-      tooltipValueGetter: (p) => { const k = ck(p.data.key, c.id); return errors.get(k) ?? (presets.has(k) ? `pending: ${presets.get(k)}` : cell(p.data.key, c.id).title); },
+      tooltipValueGetter: (p) => { const k = ck(p.data.key, c.id); return errors.get(k) ?? (presets.has(k) ? `queued: ${presets.get(k)}` : cell(p.data.key, c.id).title); },
       cellRenderer: (p: any) => {
         const k = ck(p.data.key, c.id), v = cell(p.data.key, c.id), pre = presets.get(k);
         return <span className="cv" data-cell={k}>
           {pre !== undefined ? <><b className="pre">{pre}</b><s className="phys">{v.text}</s></> : v.sub ? <><b className={v.subKind ?? "vs"}>{v.sub}</b>{v.under && <span className="under">{v.under}</span>}<span className="phys">{v.text}</span></> : <><span>{v.text}</span>{v.port && <span className="phys">{v.port}</span>}</>}
-          <span className="badges">{v.pending && <i title="confirming">⏳</i>}{v.diverged && <i className="b-div" title="diverged">!</i>}{v.lock && <i className="b-lock" title={v.lock}>{v.lock === "lock" ? "🔒" : "P"}</i>}</span>
+          <span className="badges">{v.pending && <i title="pending">⏳</i>}{v.diverged && <i className="b-div" title="diverged">!</i>}{v.lock && <i className="b-lock" title={v.lock}>{v.lock === "lock" ? "🔒" : "P"}</i>}</span>
         </span>;
       },
     })),

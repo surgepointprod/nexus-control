@@ -42,8 +42,12 @@ try {
   await page.reload(); await page.waitForSelector("[data-testid=direct-badge]", { timeout: 8000 });
   const cr = await page.$eval("[data-testid=footer-credit] a", (a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")].join("|"));
   if (cr !== "Surge Point Productions|https://www.surgepointproductions.com|_blank|noopener") throw new Error("credit link: " + cr);
+  if (!(await page.$("link[rel=icon][href='/favicon.svg']")) || !(await page.$("link[rel=apple-touch-icon]"))) throw new Error("favicon links missing");
+  await page.click("[data-testid=nav-toggle]"); if (await page.isVisible("[data-testid=tab-sources]")) throw new Error("sidebar should collapse");
+  await page.click("[data-testid=nav-toggle]"); await page.waitForSelector("[data-testid=tab-sources]");
+  ok("sidebar collapses and expands; favicon + apple-touch-icon linked");
   ok("footer credit 'Nexus Control by Surge Point Productions' links out in a new tab (rel=noopener)");
-  ok("pending mode is the default; Direct routing toggle shows a red badge and is remembered after reload (localStorage)");
+  ok("queued mode is the default; Direct routing toggle shows a red badge and is remembered after reload (localStorage)");
 
   await page.click(cellSel(VD[0], 0)); await page.keyboard.type("s"); await page.waitForSelector(".se input"); await page.keyboard.type("rc 01", { delay: 10 });
   const hi = await page.textContent(".se-list li.hi");
@@ -130,10 +134,10 @@ try {
   await page.uncheck("[data-testid=direct-toggle]");
   await typeInto(page, VD[12], 0, "SRC 004");
   await page.waitForSelector(`${cellSel(VD[12], 0)}.preset`);
-  if (s.sim.xpt[0][12] === 3) throw new Error("pending routed early");
+  if (s.sim.xpt[0][12] === 3) throw new Error("queued routed early");
   await page.keyboard.press("Control+Enter");
-  await waitFor(() => s.sim.xpt[0][12] === 3, 3000, "pending take");
-  ok("pending mode: entry shows as pending (yellow), routes only on TAKE (Ctrl+Enter)");
+  await waitFor(() => s.sim.xpt[0][12] === 3, 3000, "queued take");
+  ok("queued mode: entry shows as queued (yellow), routes only on TAKE (Ctrl+Enter)");
   await page.check("[data-testid=direct-toggle]");
 
   await s.call("PUT", `/api/locks/${VD[14]}`, { mode: "lock" });
@@ -191,7 +195,7 @@ try {
   if (!/^name,V,A1/.test(exported) || !/PGM,CAM1,CAM1,GFX 1\.A1/.test(exported)) throw new Error("export " + exported.slice(0, 200));
   ok("Virtuals CSV export uses source names (NAME.LEVEL for overrides)");
 
-  // ---- Configuration: Subscriptions (logical buses)
+  // ---- Configuration: Buses (logical buses)
   if (!/^Virtuals \(\d+\)$/.test((await page.textContent("[data-testid=tab-virtuals]"))!.trim())) throw new Error("Virtuals tab label");
   await page.click("[data-testid=tab-subs]");
   const SG = "cfg-subs";
@@ -202,21 +206,23 @@ try {
   st = await s.call("GET", "/api/state");
   const pbus = st.vsources.find((v: any) => v.name === "PGM BUS");
   if (pbus.kind !== "bus" || pbus.description !== "main programme" || pbus.carries.length !== 17) throw new Error("sub " + JSON.stringify(pbus));
-  ok("Subscriptions page: pasted row creates PGM BUS (description, carries all 17 levels); tab shows the count");
+  if (!/^Buses \(\d+\)$/.test((await page.textContent("[data-testid=tab-subs]"))!.trim())) throw new Error("Buses tab label");
+  ok("Buses page: pasted row creates PGM BUS (description, carries all 17 levels); tab shows the count");
   await page.click("[data-testid=tab-grid]");
   await page.waitForSelector(`[data-testid=routing-grid] .ag-row[row-id="${-pbus.id}"] .subtag`);
+  if ((await page.textContent(`[data-testid=routing-grid] .ag-row[row-id="${-pbus.id}"]`))!.indexOf("BUS PGM BUS") < 0) throw new Error("BUS row label");
   await page.click(cellSel(VD[9], "all")); await page.keyboard.type("p"); await page.waitForSelector(".se input"); await page.keyboard.type("gm bu", { delay: 10 }); await page.waitForTimeout(80);
   await page.waitForSelector(".se-list li .k.sub", { timeout: 3000 });
-  if ((await page.textContent(".se-list li .k.sub"))!.trim() !== "SUB") throw new Error("SUB badge");
+  if ((await page.textContent(".se-list li .k.sub"))!.trim() !== "BUS") throw new Error("BUS badge");
   await page.keyboard.press("Enter");
   await waitFor(async () => (await s.call("GET", "/api/state")).subs[`9:0`] === pbus.id, 3000, "follow sub").catch(async (e) => { console.log("MSG", await msg(page), await page.isChecked("[data-testid=direct-toggle]"), JSON.stringify((await s.call("GET", "/api/state")).subs)); throw e; });
-  ok("subscription offered in type-ahead with a purple SUB badge; DST 010 now follows it");
+  ok("bus offered in type-ahead with a purple BUS badge; DST 010 now follows it");
   await typeInto(page, -pbus.id, "all", "CAM1");
   const camNow = (await s.call("GET", "/api/state")).vsources.find((v: any) => v.name === "CAM1");
   await waitFor(() => [0, 1, 3].every((l) => s.sim.xpt[l][9] === camNow.levels[l].port), 3000, "route into sub").catch(async (e) => { console.log("MSG", await msg(page)); throw e; });
   await page.waitForFunction(([sel]) => { const c = document.querySelector(sel); return !!c && /PGM BUS/.test(c.textContent ?? "") && /CAM1/.test(c.querySelector(".under")?.textContent ?? ""); }, [cellSel(VD[9], 0)], { timeout: 3000 });
   await page.waitForSelector(`${cellSel(-pbus.id, 0)} b.src`);
-  ok("routing CAM1 into the SUB row reroutes the follower; tally shows PGM BUS with CAM1 in grey; SUB row shows what is routed in");
+  ok("routing CAM1 into the BUS row reroutes the follower; tally shows PGM BUS with CAM1 in grey; BUS row shows what is routed in");
   await page.click(cellSel(VD[10], "all")); await page.keyboard.type("p"); await page.waitForSelector(".se input"); await page.keyboard.type("gm", { delay: 10 });
   await page.waitForSelector(".se-list li .k.vs", { timeout: 3000 });
   if ((await page.textContent(".se-list li .k.vs"))!.trim() !== "VIRT") throw new Error("VIRT badge");
@@ -230,7 +236,7 @@ try {
   await waitFor(async () => !(await s.call("GET", "/api/state")).vsources.some((v: any) => v.id === pbus.id), 3000, "sub deleted");
   page.off("dialog", onDlg);
   if (!/in use: followed by .*DST 010/.test(warned)) throw new Error("no in-use warning: " + warned);
-  ok("deleting a subscription in use warns (followed by DST 010) before forcing");
+  ok("deleting a bus in use warns (followed by DST 010) before forcing");
 
   // ---- Configuration: destinations
   await page.click("[data-testid=tab-dests]");

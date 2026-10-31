@@ -192,7 +192,7 @@ export class Engine extends EventEmitter {
     const self = this.vsources.get(vsId), kind = self?.kind;
     if (kind === "bus" && !self!.carries!.includes(level)) return `${self!.name} does not carry ${this.levels[level]}`;
     if (target.t === "p") {
-      if (kind === "bus") return "route a source into a subscription by name, not an Ultrix number";
+      if (kind === "bus") return "route a source into a bus by name, not an Ultrix number";
       if (kind === "virtual") return "a virtual's levels reference a source name, not an Ultrix number";
       return target.port >= 0 && target.port < this.size.sources ? null : "source out of range";
     }
@@ -239,13 +239,13 @@ export class Engine extends EventEmitter {
   private checkCarries(c?: number[]) {
     if (c === undefined) return this.levels.map((_, i) => i);
     const out = [...new Set(c)].sort((a, b) => a - b);
-    if (!out.length || out.some((l) => !Number.isInteger(l) || l < 0 || l >= this.size.levels)) throw new Error("a subscription must carry at least one valid level");
+    if (!out.length || out.some((l) => !Number.isInteger(l) || l < 0 || l >= this.size.levels)) throw new Error("a bus must carry at least one valid level");
     return out;
   }
   createSubscription(name: string, o: { description?: string; carries?: number[] } = {}, actor = "system") { return this.createVSource(name, {}, actor, "bus", o); }
   /** Edit a subscription's description / carried levels. Dropping a level clears what was routed into it on that level. */
   updateSubscription(id: number, o: { description?: string; carries?: number[] }, actor = "system") {
-    const v = this.vsources.get(id); if (!v || v.kind !== "bus") throw new Error("unknown subscription");
+    const v = this.vsources.get(id); if (!v || v.kind !== "bus") throw new Error("unknown bus");
     if (o.description !== undefined) v.description = String(o.description);
     if (o.carries !== undefined) { const c = this.checkCarries(o.carries); for (const l of v.carries!) if (!c.includes(l) && v.levels[l]) this.repoint(id, l, null, actor); v.carries = c; }
     this.store.run("UPDATE virtual_source SET description=?, carries=? WHERE id=?", [v.description ?? "", JSON.stringify(v.carries), id]);
@@ -257,7 +257,7 @@ export class Engine extends EventEmitter {
    * protected) destinations are reported in one grouped alert per destination.
    */
   routeToSubscription(busId: number, srcId: number, levels: number[] | undefined, actor: string) {
-    const bus = this.vsources.get(busId); if (!bus || bus.kind !== "bus") throw new Error("unknown subscription");
+    const bus = this.vsources.get(busId); if (!bus || bus.kind !== "bus") throw new Error("unknown bus");
     const vs = this.vsources.get(srcId); if (!vs) throw new Error("unknown source");
     const has = (l: number) => vs.levels[l] !== undefined || (vs.kind === "bus" && vs.carries!.includes(l));
     const lv = levels ?? bus.carries!.filter(has);
@@ -459,7 +459,7 @@ export class Engine extends EventEmitter {
   }
   /** Acknowledge a divergence: 'reassert' reroutes to the subscribed source; 'release' drops the subscription. */
   resolveDivergence(dest: number, level: number, action: "reassert" | "release", actor: string) {
-    const k = key(dest, level); const vs = this.subs.get(k); if (vs === undefined) throw new Error("no subscription");
+    const k = key(dest, level); const vs = this.subs.get(k); if (vs === undefined) throw new Error("no bus");
     if (action === "release") return this.unsubscribe(dest, level, actor);
     const src = this.resolve(vs, level); this.diverged.delete(k); this.saveSub(dest, level);
     if (src !== null) this.route(level, dest, src);

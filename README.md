@@ -3,7 +3,7 @@
 **Nexus Control by [Surge Point Productions](https://www.surgepointproductions.com)** — formerly "Surge Router".
 
 Magnum-style control system for a Ross Ultrix over SW-P-08. This repo covers design-doc milestone M1 and the core of M2:
-SW-P-08 TCP driver, Ultrix simulator, routing engine (sources, virtuals, subscriptions, locks), REST + WebSocket API and an Excel-like React grid.
+SW-P-08 TCP driver, Ultrix simulator, routing engine (sources, virtuals, buses, follows, locks), REST + WebSocket API and an Excel-like React grid.
 
 ## Run it
 
@@ -71,7 +71,7 @@ Names are unique across Sources and Virtuals. Nothing is taken from discovery ex
 ![grid](docs/screenshot-grid.png)
 
 - **Rows are destinations, columns are levels**: `All levels`, `V`, `A1` … `A16`. Hatched cells are levels the destination doesn't have.
-- **To route, type a source or virtual name.** Type-ahead tags each match `SRC` (green), `VIRT` (blue) or `SUB` (purple). Matching ignores case and spaces. Ultrix numbers are not accepted here; map them under Sources.
+- **To route, type a source or virtual name.** Type-ahead tags each match `SRC` (green), `VIRT` (blue) or `BUS` (purple). Matching ignores case and spaces. Ultrix numbers are not accepted here; map them under Sources.
 - A take maps every level through both sides. Any level missing on either side is skipped and reported (e.g. `skipped: DST 005 has no A2 destination`). When *nothing* can be routed, the take is rejected with the reason.
 - **Tally shows names.** A level subscribed to a virtual shows the virtual's name (blue). Otherwise it shows the logical source mapped to that Ultrix number (green when subscribed by name). A number with no source shows `#n` in orange, marked **unmapped**.
 - **Repointing reroutes.** Change a source's number, or which source a virtual uses on a level, and every destination subscribed to it, directly or through nested virtuals, is rerouted.
@@ -110,30 +110,30 @@ An existing v1 database is migrated on start. Every physical destination that ap
 
 ## Routing mode and alerts (v0.5)
 
-- **Pending mode is the default.** Typing in the grid queues pending routes (yellow cells). **TAKE** (or Ctrl+Enter) fires them.
+- **Pending mode is the default.** Typing in the grid queues queued routes (yellow cells). **TAKE** (or Ctrl+Enter) fires them.
 - **Direct routing** is a toggle in the header and is off by default. When it is on, Enter routes immediately and a red **● DIRECT ROUTING** badge stays visible. The choice is saved per browser in `localStorage.routingMode`.
 - **Alerts are grouped.** The server coalesces alerts for about 600 ms (`alertWindowMs`), so you get one alert per destination per event, with level ranges. For example: `DST 005 diverged on 17 levels (V, A1–A16) — changed outside Nexus Control …` or `DST 005: route not confirmed on V, A1–A16`. When the same alert repeats it gets a ×n count badge. Expand **n levels** to see each level.
 - TAKE summaries group held and skipped levels by reason, as ranges.
 - **Rename:** the product is now Nexus Control (package `nexus-control`). The database path (`data/surge.db`) and the saved login key are unchanged, so existing data and sessions carry over.
 
-## Subscriptions (v0.6)
+## Buses (v0.6; formerly "Subscriptions")
 
-![subscriptions](docs/screenshot-subscriptions.png)
+![buses](docs/screenshot-buses.png)
 
-A **Subscription** is a named logical bus (like a Magnum subscription). Create, rename and delete them under **Configuration → Subscriptions**: each has a name, an optional description and the levels it carries (default `all` 17; or e.g. `V, A1–A4`). Typing, Excel paste and CSV import/export (`name,description,carries`) all work; `replace all` removes subscriptions not in the file.
+A **Bus** is a named logical bus (like a Magnum subscription). Create, rename and delete them under **Configuration → Buses**: each has a name, an optional description and the levels it carries (default `all` 17; or e.g. `V, A1–A4`). Typing, Excel paste and CSV import/export (`name,description,carries`) all work; `replace all` removes buses not in the file.
 
-- Every subscription appears in the **Routing** grid twice: as a type-ahead source with a purple **SUB** badge, and as a `SUB <name>` row at the bottom of the grid that shows what is routed into it.
-- **Route a destination to a subscription** (type its name in the destination's row) and that destination *follows* it, even while it is still empty.
-- **Route a source into a subscription** (type in its SUB row) and every following destination is rerouted on each level the subscription carries. Nesting works (subscription → subscription, virtual → subscription) and cycles are rejected before anything changes.
+- Every bus appears in the **Routing** grid twice: as a type-ahead source with a purple **BUS** badge, and as a `BUS <name>` row at the bottom of the grid that shows what is routed into it.
+- **Route a destination to a bus** (type its name in the destination's row) and that destination *follows* it, even while it is still empty.
+- **Route a source into a bus** (type in its BUS row) and every following destination is rerouted on each level the bus carries. Nesting works (bus → bus, virtual → bus) and cycles are rejected before anything changes.
 - Locked or protected followers are held and reported in **one grouped alert** (e.g. `DST 005 held on V, A1–A16 (locked by bob) — not following PGM → CAM2`).
 - A direct take on a following destination breaks its follow on the levels taken.
-- Tally on a follower shows the subscription name, with the underlying source in grey.
-- Subscriptions can be used as level references in **Virtuals** (`PGM` or `PGM.A1`).
-- Deleting a subscription (or any source) that is in use warns first ("in use: followed by …"); confirming releases the followers, which keep their current routes.
+- Tally on a follower shows the bus name, with the underlying source in grey.
+- Buses can be used as level references in **Virtuals** (`PGM` or `PGM.A1`).
+- Deleting a bus (or any source) that is in use warns first ("in use: followed by …"); confirming releases the followers, which keep their current routes.
 
-Badges: `SRC` source (green), `VIRT` virtual (blue), `SUB` subscription (purple). The `@` force-name prefix still works.
+Badges: `SRC` source (green), `VIRT` virtual (blue), `BUS` bus (purple). The `@` force-name prefix still works.
 
-**Naming.** Internally a subscription is a virtual source with `kind: "bus"`. The per-destination "follows" map is still stored as `subs` / table `subscription` for compatibility, and the API keeps `/api/subscriptions/:dest/:level` with a new alias `/api/follows/:dest/:level`. In the UI, a destination **follows** something, and a **Subscription** is always a bus. Routing into a bus: `POST /api/take {bus, vsource, levels?}`. Creating one: `POST /api/vsources {name, kind:"bus", description?, carries?}`. Usage: `GET /api/vsources/:id/usage`. Forced delete: `DELETE /api/vsources/:id?force=1`.
+**Naming.** Internally a bus is a virtual source with `kind: "bus"`. The per-destination "follows" map is still stored as `subs` / table `subscription` for compatibility, and the API keeps `/api/subscriptions/:dest/:level` with a new alias `/api/follows/:dest/:level`. In the UI, a destination **follows** something, and a **Bus** is always a bus (`kind:"bus"`; the tab id stays `subs`). Routing into a bus: `POST /api/take {bus, vsource, levels?}`. Creating one: `POST /api/vsources {name, kind:"bus", description?, carries?}`. Usage: `GET /api/vsources/:id/usage`. Forced delete: `DELETE /api/vsources/:id?force=1`.
 
 **Schema v4.** On start, existing databases are migrated in place: `virtual_source` gets `description` and `carries` columns. Nothing else changes.
 
@@ -202,3 +202,12 @@ All ports and levels are 0-based in the API; the UI shows them 1-based.
 - **To reach it from other machines:** `HOST=0.0.0.0 SURGE_PASSWORD=<something> npm start`, then browse to `http://<this-machine-ip>:8787`. Set a real password first, because the default is admin/surge.
 - **404 / "web UI not built":** run `npm start` inside the nexus-control folder (formerly surge-router). It builds the UI. Paths now resolve from the repo, so the working directory no longer matters.
 - **"Connecting…" forever (older versions):** this was caused by a saved login token from a different database. The UI now checks the token over HTTP and drops you back to sign-in. If the server itself is down, a red "can't reach the Surge Router server" banner appears and the UI keeps retrying. On an old build, hard-reload or clear the site's storage.
+
+## UI (v0.7)
+
+- **Left sidebar** replaces the top bar: navigation (Routing; Configuration → Sources, Destinations, Virtuals, Buses, Router size, Router connection), router status, the Direct routing toggle and the external-change policy at the top; diverged routes, alerts, the legend and a **keyboard shortcuts** list scroll underneath. `«` collapses it (remembered per browser).
+- **Queued vs pending:** routes you type are **queued** (yellow) until you press **TAKE** (Ctrl+⏎) or **Clear queued**; a route sent to the router and awaiting confirmation is **pending** (⏳). Turn on Direct routing to skip the queue.
+- **Fonts:** IBM Plex Sans (UI) and IBM Plex Mono (port numbers, ids, code), self-hosted via `@fontsource` so the app works with no internet. Change them in one place: `--ui-font` / `--mono-font` at the top of `web/src/style.css`.
+- **Icon:** `web/public/favicon.svg` (crosspoint grid with a lit node) plus PNG fallbacks; regenerate them with `npx tsx scripts/render-icon.ts`.
+
+![icon](docs/icon.png)
