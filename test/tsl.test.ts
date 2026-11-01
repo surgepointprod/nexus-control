@@ -4,7 +4,7 @@ import { Store } from "../src/engine/store.js";
 import { importCsv, toCsv } from "../src/engine/csv.js";
 import { encode31, decode31, decode31All, encode5, decode5, wrap5, Unwrap5, splitRaw5 } from "../src/tsl/codec.js";
 import { TslHub } from "../src/tsl/hub.js";
-import { TslDisplaySim, TslSwitcherSim } from "../src/tsl/sim.js";
+import { CarboniteSim, TslDisplaySim, TslSwitcherSim } from "../src/tsl/sim.js";
 
 describe("TSL codec", () => {
   it("3.1: address byte, tally bits, brightness, 16 padded ASCII chars", () => {
@@ -98,6 +98,30 @@ describe("TSL hub", () => {
       e.setUmd(cam2.id, "Jib 2"); await wait(() => disp.state.get(2)?.text === "Jib 2");
       if (transport === "tcp") { disp.kick(); disp.state.clear(); await wait(() => disp.state.get(1)?.text === "CAM 1", 5000); } // reconnects and resends
       expect(hub.status()[0].out!.error === null || transport === "tcp").toBe(true);
+    });
+  for (const protocol of ["3.1", "5.0"] as const)
+    it(`direction both (Carbonite, ${protocol}): tally in on its addresses, UMD names back out on the same map, no tally echoed`, async () => {
+      const cam1 = e.createVSource("CAM 1", all(0)), cam2 = e.createVSource("CAM 2", all(1)); e.setUmd(cam1.id, "Wide");
+      const in1 = vd("CARB IN 1", 20), in2 = vd("CARB IN 2", 21);
+      e.takeV(in1.id, cam1.id, undefined, "u"); e.takeV(in2.id, cam2.id, undefined, "u"); await new Promise((r) => setTimeout(r, 20));
+      // first: in-port unknown until bound, so create, then point the sim at it
+      const carbProbe = new CarboniteSim({ protocol, tallyTransport: "udp", nexusPort: 1 }); const namePort = await carbProbe.names.listen(); closers.push(() => carbProbe.close());
+      const dev = hub.create({ name: "Carbonite", protocol, transport: "udp", outTransport: "tcp", direction: "both", host: "127.0.0.1", listenPort: 0, port: namePort, pgmBit: 2, pvwBit: 1, inMap: [{ addr: 1, vdest: in1.id }, { addr: 2, vdest: in2.id }] }, "t");
+      expect(dev.sendTally).toBe(false); expect(dev.outUsesInMap).toBe(true); expect(dev.outTransport).toBe("tcp");
+      await wait(() => !!hub.boundPort(dev.id));
+      const carb = new TslSwitcherSim({ protocol, transport: "udp", port: hub.boundPort(dev.id)!, pgmBit: 2, pvwBit: 1 }); await carb.open(); closers.push(() => carb.close());
+      const names = carbProbe.names;
+      await wait(() => names.state.get(1)?.text === "Wide" && names.state.get(2)?.text === "CAM 2");
+      await carb.send([{ addr: 1, pgm: true, pvw: false, text: "Wide" }, { addr: 2, pgm: false, pvw: true, text: "CAM 2" }]);
+      await wait(() => hub.srcTally.get(cam1.id) === "pgm" && hub.srcTally.get(cam2.id) === "pvw");
+      await new Promise((r) => setTimeout(r, 150));
+      expect(names.state.get(1)!.raw).toBe(0); expect(names.state.get(2)!.raw).toBe(0); // no tally echoed back
+      const before = names.packets;
+      await carb.send([{ addr: 1, pgm: false, pvw: true }]); await wait(() => hub.srcTally.get(cam1.id) === "pvw");
+      await new Promise((r) => setTimeout(r, 150)); expect(names.packets).toBe(before); // tally changes do not trigger name traffic
+      e.takeV(in2.id, cam1.id, undefined, "u"); await wait(() => names.state.get(2)?.text === "Wide"); // reroute → new name on that input
+      e.setUmd(cam1.id, "Wide 2"); await wait(() => names.state.get(1)?.text === "Wide 2" && names.state.get(2)?.text === "Wide 2");
+      hub.update(dev.id, { sendTally: true }, "t"); await wait(() => (names.state.get(1)?.raw ?? 0) !== 0, 4000); // optional tally out
     });
   it("persists devices, validates input, alerts when TCP out cannot connect", async () => {
     const d = vd("MV 1", 0);

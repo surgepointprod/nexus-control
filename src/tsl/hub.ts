@@ -27,6 +27,12 @@ export interface TslDevice {
   /** OUT: resend everything every N seconds */
   refreshS: number;
   inMap: MapEntry[]; outMap: MapEntry[];
+  /** OUT: transport to the display (may differ from the tally-in transport; Carbonite accepts names on TCP only) */
+  outTransport: Transport;
+  /** OUT: include tally bits (default off for "both" so tally from a switcher is not echoed back to it) */
+  sendTally: boolean;
+  /** BOTH: send UMD names on the tally-in addresses (same address → destination map) instead of outMap */
+  outUsesInMap: boolean;
 }
 export type TallyState = "pgm" | "pvw" | "both";
 export type Override = TallyState | "off";
@@ -106,6 +112,9 @@ export class TslHub {
       pgmBit: int("pgmBit", 1, 1, 4, "program bit"), pvwBit: int("pvwBit", 2, 1, 4, "preview bit"),
       timeoutS: int("timeoutS", 0, 0, 3600, "offline timeout"), refreshS: int("refreshS", 5, 1, 3600, "refresh"),
       inMap: mapOf("inMap"), outMap: mapOf("outMap"),
+      outTransport: pick<string>("outTransport", transport) === "tcp" ? "tcp" : "udp",
+      sendTally: !!pick("sendTally", direction !== "both"),
+      outUsesInMap: direction === "both" && !!pick("outUsesInMap", true),
     };
   }
   private save() { this.store.run("INSERT OR REPLACE INTO setting VALUES ('tsl_devices', ?)", [JSON.stringify([...this.devices.values()])]); }
@@ -120,7 +129,7 @@ export class TslHub {
     const d = this.normalise(b, cur);
     if ([...this.devices.values()].some((x) => x.id !== id && x.name.toLowerCase() === d.name.toLowerCase())) throw new Error(`name "${d.name}" exists`);
     const rt = this.rt.get(id);
-    const netChanged = ["host", "port", "listenPort", "protocol", "transport", "direction", "enabled"].some((k) => (cur as any)[k] !== (d as any)[k]);
+    const netChanged = ["host", "port", "listenPort", "protocol", "transport", "outTransport", "direction", "enabled"].some((k) => (cur as any)[k] !== (d as any)[k]);
     this.devices.set(id, d); this.save();
     if (netChanged && rt) { clearTimeout(rt.retry); clearInterval(rt.refresh); rt.tcp?.destroy(); this.rt.set(id, this.newRt()); }
     else if (rt) rt.sent.clear();
@@ -157,7 +166,7 @@ export class TslHub {
     for (const d of this.devices.values()) {
       const rt = this.rt.get(d.id) ?? this.newRt(); this.rt.set(d.id, rt);
       if (!this.wantsOut(d)) { clearInterval(rt.refresh); rt.refresh = undefined; rt.tcp?.destroy(); rt.tcp = undefined; continue; }
-      if (d.transport === "tcp" && !rt.tcp && !rt.retry) this.connect(d);
+      if (d.outTransport === "tcp" && !rt.tcp && !rt.retry) this.connect(d);
       if (!rt.refresh) { rt.refresh = setInterval(() => this.sendDevice(d.id, true), d.refreshS * 1000); rt.refresh.unref?.(); }
     }
   }
@@ -293,15 +302,17 @@ export class TslHub {
     for (const d of this.devices.values()) if (this.wantsOut(d)) this.sendDevice(d.id, false);
   }
   /** what an OUT address shows: UMD text of the source on its destination + that source's tally */
-  outFor(vd: number): { text: string; vs: number | null; tally: TallyState | null } {
+  /** address → destination map used for UMD/tally out */
+  outMapOf(d: TslDevice) { return d.outUsesInMap ? d.inMap : d.outMap; }
+  outFor(vd: number, withTally = true): { text: string; vs: number | null; tally: TallyState | null } {
     const r = this.engine.routes()[vd];
     const vs = r ? r.vs ?? Object.values(r.levels).map((l) => l.vs).find((x) => x !== null) ?? null : null;
-    return { text: vs === null ? "" : this.engine.umdName(vs), vs, tally: vs === null ? null : this.srcTally.get(vs) ?? null };
+    return { text: vs === null ? "" : this.engine.umdName(vs), vs, tally: vs === null || !withTally ? null : this.srcTally.get(vs) ?? null };
   }
   private sendDevice(id: number, all: boolean) {
     const d = this.devices.get(id), rt = this.rt.get(id); if (!d || !rt || !this.wantsOut(d) || this.stopped) return;
-    if (d.transport === "tcp" && !rt.tcpUp) return;
-    const items = d.outMap.map((m) => ({ m, o: this.outFor(m.vdest) })).filter(({ m, o }) => all || rt.sent.get(m.addr) !== `${o.text}|${o.tally}`);
+    if (d.outTransport === "tcp" && !rt.tcpUp) return;
+    const items = this.outMapOf(d).map((m) => ({ m, o: this.outFor(m.vdest, d.sendTally) })).filter(({ m, o }) => all || rt.sent.get(m.addr) !== `${o.text}|${o.tally}`);
     if (!items.length) return;
     const pk: Buffer[] = [];
     if (d.protocol === "3.1") {
@@ -312,7 +323,7 @@ export class TslHub {
     }
     for (const { m, o } of items) rt.sent.set(m.addr, `${o.text}|${o.tally}`);
     const done = () => { rt.txPackets += pk.length; rt.lastTx = Date.now(); };
-    if (d.transport === "tcp") { const data = d.protocol === "5.0" ? Buffer.concat(pk.map(wrap5)) : Buffer.concat(pk); rt.tcp?.write(data); done(); return; }
+    if (d.outTransport === "tcp") { const data = d.protocol === "5.0" ? Buffer.concat(pk.map(wrap5)) : Buffer.concat(pk); rt.tcp?.write(data); done(); return; }
     this.udpOut ??= (() => { const s = dgram.createSocket("udp4"); s.on("error", () => {}); s.unref(); return s; })();
     const data = d.protocol === "3.1" ? [Buffer.concat(pk)] : pk;
     for (const b of data) this.udpOut.send(b, d.port, d.host, (e) => { if (e) { rt.sent.clear(); this.txError(d, `UDP ${d.host}:${d.port} — ${e.message}`); } else if (rt.txError) { rt.txError = null; this.engine.emit("change", { type: "tsl" }); } });
@@ -325,7 +336,7 @@ export class TslHub {
       const rt = this.rt.get(d.id);
       return { id: d.id, name: d.name, enabled: d.enabled, direction: d.direction,
         in: this.wantsIn(d) ? { port: this.boundPort(d.id) ?? null, online: !!rt?.rxOnline, lastRx: rt?.lastRx ?? null, packets: rt?.rxPackets ?? 0, error: rt?.rxError ?? null } : null,
-        out: this.wantsOut(d) ? { connected: d.transport === "udp" ? true : !!rt?.tcpUp, lastTx: rt?.lastTx ?? null, packets: rt?.txPackets ?? 0, error: rt?.txError ?? null } : null };
+        out: this.wantsOut(d) ? { connected: d.outTransport === "udp" ? true : !!rt?.tcpUp, lastTx: rt?.lastTx ?? null, packets: rt?.txPackets ?? 0, error: rt?.txError ?? null } : null };
     });
   }
   seen(id: number) {

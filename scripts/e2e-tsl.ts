@@ -2,6 +2,7 @@
 import { chromium } from "playwright";
 import { startStack, waitFor } from "./harness.js";
 import { TslDisplaySim, TslSwitcherSim } from "../src/tsl/sim.js";
+const carbNames = new TslDisplaySim({ protocol: "3.1", transport: "tcp", port: 0 }); const carbNamePort = await carbNames.listen();
 
 const s = await startStack({ sources: 32, dests: 32 });
 let pass = 0; const ok = (m: string) => { pass++; console.log("  ✔", m); };
@@ -85,6 +86,20 @@ try {
   await waitFor(() => disp.state.get(1001)?.pgm === true, 4000, "override cleared");
   ok("tally page forces program / off and clears overrides; MV follows");
 
+  // Carbonite both ways: same device sends tally in and receives names out on TCP
+  await page.click("[data-testid=tab-tsl]"); await page.click("[data-testid=tsl-edit-Carbonite]");
+  await page.selectOption("[data-testid=tsl-direction]", "both");
+  if (await page.isChecked("[data-testid=tsl-sendtally]")) throw new Error("send tally out should default off for both");
+  if (await page.inputValue("[data-testid=tsl-outtransport]") !== "tcp" || await page.inputValue("[data-testid=tsl-port]") !== "5727") throw new Error("Carbonite names should default to TCP 5727");
+  if (!await page.isChecked("[data-testid=tsl-samemap]")) throw new Error("both should reuse the tally-in map");
+  if (await page.$("[data-testid=tsl-outmap-add]")) throw new Error("separate out map hidden when reusing the in map");
+  await page.fill("[data-testid=tsl-host]", "127.0.0.1"); await page.fill("[data-testid=tsl-port]", String(carbNamePort));
+  await page.click("[data-testid=tsl-save]");
+  await waitFor(() => carbNames.state.get(1)?.text === "Wide Shot" && carbNames.state.get(2)?.text === "SRC 002" && carbNames.state.get(1)!.raw === 0, 5000, "Carbonite names");
+  await sw.send([{ addr: 1, pgm: true, pvw: false }]);
+  await waitFor(async () => (await s.call("GET", "/api/tally")).srcTally[vs("SRC 001")] === "pgm", 4000, "tally still in");
+  ok("direction both: Carbonite keeps sending tally and receives UMD names on its own addresses over TCP 5727, no tally echoed");
+
   // alert for a device that can't connect
   await s.call("POST", "/api/tsl/devices", { name: "Dead MV", protocol: "5.0", transport: "tcp", direction: "out", host: "127.0.0.1", port: 1, outMap: [] });
   await page.waitForFunction(() => [...document.querySelectorAll("[data-testid=alert]")].some((a) => /Dead MV/.test(a.textContent ?? "")), null, { timeout: 5000 });
@@ -95,4 +110,4 @@ try {
   await page.click("[data-testid=tab-grid]"); await page.waitForTimeout(300); await page.screenshot({ path: "/tmp/tsl-grid.png" });
   console.log(`\nE2E TSL PASSED (${pass} checks)`);
 } catch (e) { console.error("E2E TSL FAILED:", e); process.exitCode = 1; }
-finally { await browser.close(); await disp.close(); await s.stop(); }
+finally { await browser.close(); await disp.close(); await carbNames.close(); await s.stop(); }

@@ -59,3 +59,17 @@ export class TslDisplaySim {
   kick() { for (const c of this.conns) c.destroy(); }
   close(): Promise<void> { this.kick(); return new Promise((res) => { if (this.udp) this.udp.close(() => res()); else if (this.srv) this.srv.close(() => res()); else res(); }); }
 }
+
+/** A Carbonite both ways: sends tally to Nexus (its "TSL UMD" device, 3.1 program = tally 2) and receives TSL names for its inputs on TCP (5727 for 3.1, 5728 for 5). */
+export class CarboniteSim {
+  tally: TslSwitcherSim; names: TslDisplaySim;
+  constructor(o: { protocol: "3.1" | "5.0"; tallyTransport: "udp" | "tcp"; nexusPort: number; namePort?: number }) {
+    this.tally = new TslSwitcherSim({ protocol: o.protocol, transport: o.tallyTransport, port: o.nexusPort, pgmBit: 2, pvwBit: 1 });
+    this.names = new TslDisplaySim({ protocol: o.protocol, transport: "tcp", port: o.namePort ?? 0 });
+  }
+  /** returns the TCP port the "Carbonite" accepts names on */
+  async open() { const p = await this.names.listen(); await this.tally.open(); return p; }
+  send(t: Tally[]) { return this.tally.send(t); }
+  get state() { return this.names.state; }
+  async close() { this.tally.close(); await this.names.close(); }
+}

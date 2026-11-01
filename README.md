@@ -158,16 +158,26 @@ Every Source and Virtual has a **UMD name** (Configuration → Sources / Virtual
 - API: `GET/POST /api/tsl/devices`, `PUT/DELETE /api/tsl/devices/:id`, `GET /api/tsl/devices/:id/seen`, `GET /api/tally`, `PUT /api/tally/override/:id {state}`, `DELETE /api/tally/override`; `srcTally`/`destTally` are in `/api/state` and WS snapshots, with `srctally` / `tsl` events. Device faults appear in Alerts.
 - Simulators: `npm run tsl:sim -- switcher|display ...`; tests `npm test`, `npm run e2e:tsl`.
 
-### Ross Carbonite (tally in)
-1. Nexus: add a device, Direction **In**, protocol 3.1 (or 5.0), UDP, Listen port (default 4490 for 3.1 / 4492 for 5.0), IP = the Carbonite's IP (or blank for any). For 3.1 keep Program = tally 2, Preview = tally 1 (auto when the name contains "Carbonite").
-2. Carbonite DashBoard → Configuration → Devices → Add device, Type **TSL UMD**, Driver TSL 3.1 or TSL 5, IP = Nexus server, port = the Nexus listen port, same UDP/TCP, Screen 0, header off, offset 0.
-3. Assign TSL addresses to the Carbonite inputs, map those addresses to the destinations that feed them in Nexus, and confirm in "Received".
+### Ross Carbonite (tally in + UMD names out, one device)
+One Nexus device with Direction **Both** does both jobs: the Carbonite sends tally to Nexus, and Nexus sends the UMD name of whatever is routed into each Carbonite input back to the Carbonite, on the same TSL addresses (same address → destination map). Tally is not sent back to the Carbonite ("Send tally out" is off by default for Both), so nothing loops.
+
+Nexus (Configuration → TSL devices → Add device):
+1. Name `Carbonite`, protocol TSL 3.1 (or 5.0), Direction Both. IP = the Carbonite frame's IP.
+2. Tally-in transport UDP, Listen port 4490 (3.1) / 4492 (5.0): this is where the Carbonite sends tally. Program = tally 2, Preview = tally 1 for 3.1 (set automatically for a "Carbonite").
+3. Out transport TCP, Device port **5727** for 3.1 / **5728** for TSL 5 (set automatically): the Carbonite accepts incoming TSL names on TCP only.
+4. Leave "Send tally out" off and "UMD names on tally-in addresses" on. Map each Carbonite TSL address to the Nexus destination feeding that Carbonite input. Save.
+
+Carbonite (DashBoard):
+1. Tally to Nexus: Configuration → Devices → Add device, Type TSL UMD (TSL 3.1 or TSL 5 driver), IP = Nexus server, Port = the Nexus listen port, Transport UDP, Screen 0, header off, offset 0.
+2. Names from Nexus: Configuration → Inputs → Source (External on Ultrix Carbonite), for each input: TSL protocol 3.1 or 5 (match Nexus), TSL Address = the address in the Nexus map, TSL Tally mode **Name Only** (Carbonite ignores incoming tally; keeps its own).
+3. MultiViewer: Configuration → MultiViewers → MV → box → Label on, Display **Router** (TSL name only) or **Switcher and Router**.
+4. Check the Nexus "Received" table shows the Carbonite's addresses; mnemonics/MV labels should show the Nexus UMD names. Note: a Carbonite input with a TSL ID shows a blank name until a TSL name arrives, and passes the TSL name on to its own downstream TSL devices (so the tally it sends Nexus will carry Nexus names; harmless).
 
 ### Ultrix multiviewer (UMD + tally out)
 1. Nexus: add a device, Direction **Out**, IP = Ultrix, protocol 5.0, port 4492 UDP / 5729 TCP (3.1: 4490 / 5727). Map index → destination for each PiP.
 2. Ultrix DashBoard: enable the TSL input and set each PiP's TSL ID to the mapped index; in UltriScape enable UMD text and tally on the PiPs.
 
-Not hardware tested yet; Carbonite address offset (0- vs 1-based) should be checked with the Received table. Tally is not on Companion buttons by design.
+Not hardware tested yet; Carbonite name ports (5727 / 5728) are from Ross's manuals; Carbonite address offset (0- vs 1-based) should be checked with the Received table. Tally is not on Companion buttons by design.
 
 ## Hardware test checklist (real Ultrix)
 
