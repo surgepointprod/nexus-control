@@ -67,7 +67,7 @@ function useFlash() {
   return [errors, flash] as const;
 }
 
-type Tab = "grid" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn" | "tokens";
+type Tab = "grid" | "tally" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn" | "tsl" | "tokens";
 
 function Main() {
   const { state, alerts, setAlerts, conn } = useLiveState();
@@ -141,6 +141,7 @@ function Main() {
           <div className="meta mono">{state.size.dests} dst × {state.size.sources} src · matrix {state.matrix + 1} · {state.levels.length} levels</div>
           <div className="navlist">
             {T("grid", "Routing")}
+            {T("tally", "Tally")}
             <div className="navhead">Configuration</div>
       {T("sources", `Sources (${state.vsources.filter((v: any) => v.kind !== "virtual" && v.kind !== "bus").length})`)}
       {T("dests", `Destinations (${state.vdests.length})`)}
@@ -148,6 +149,7 @@ function Main() {
       {T("subs", `Buses (${buses(state).length})`)}
       {T("size", "Router size")}
       {T("conn", "Router connection")}
+      {T("tsl", `TSL devices (${state.tsl?.length ?? 0})`)}
       {T("tokens", "API tokens")}
           </div>
           <label className={`toggle ${direct ? "direct-on" : ""}`} title="Off: typing queues routes and TAKE fires them. On: Enter routes immediately."><input type="checkbox" data-testid="direct-toggle" checked={direct} onChange={(e) => { setDirect(e.target.checked); setPresets(new Map()); }} /> Direct routing</label>
@@ -177,6 +179,8 @@ function Main() {
         : tab === "size" ? <SizePage state={state} setMsg={setMsg} />
         : tab === "conn" ? <ConnPage state={state} setMsg={setMsg} />
         : tab === "tokens" ? <TokensPage setMsg={setMsg} />
+        : tab === "tsl" ? <TslPage state={state} setMsg={setMsg} />
+        : tab === "tally" ? <TallyPage state={state} setMsg={setMsg} />
         : tab === "subs" ? <SubsGrid state={state} setMsg={setMsg} errors={errors} flash={flash} />
         : <CfgGrid key={tab} kind={tab} state={state} setMsg={setMsg} errors={errors} flash={flash} />}</div>
       </main>
@@ -200,6 +204,11 @@ function RoutingGrid({ state, destQ, onEntries, errors, presets }: any) {
   const rows = useMemo(() => [...state.vdests.map((v: any) => ({ key: v.id, label: v.name })), ...buses(state).map((b: any) => ({ key: -b.id, label: `BUS ${b.name}` }))].filter((r: any) => r.label.toLowerCase().includes(destQ.toLowerCase())), [state.vdests, state.vsources, destQ]);
   const cols = useMemo<GridCol[]>(() => [{ id: "all", header: "All levels", pinned: true, width: 130 }, ...state.levels.map((n: string, i: number) => ({ id: i, header: n, width: i === 0 ? 118 : 104 }))], [state.levels]);
   const cell = useCallback((id: number, col: Col): CellView => {
+    const v = cell0(id, col); const st = state.srcTally ?? {};
+    const vs = id < 0 ? -id : col === "all" ? state.routes?.[id]?.vs : state.routes?.[id]?.levels?.[col as number]?.vs;
+    return vs != null && st[vs] ? { ...v, tally: st[vs] } : v;
+  }, [state]);
+  const cell0 = useCallback((id: number, col: Col): CellView => {
     if (id < 0) { // Bus row: shows what is routed into it
       const b = state.vsources.find((v: any) => v.id === -id); if (!b) return { text: "" };
       if (col === "all") {
@@ -360,6 +369,10 @@ function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
     excludeSelf={(id) => (id >= 0 ? raw(id, "name") : "")} cell={cell} onEntries={onEntries}
     extraCols={[
       ...(isSrc ? [{ headerName: "Follows", colId: "subs", pinned: "left" as const, width: 58, valueGetter: (p: any) => (p.data.key < 0 ? "" : subCount(p.data.key)) }] : []),
+      ...(isSrc ? [{ headerName: "UMD name", colId: "umd", width: 150, editable: (p: any) => p.data.key >= 0,
+        valueGetter: (p: any) => (p.data.key < 0 ? "" : list.find((x) => x.id === p.data.key)?.umd ?? ""),
+        valueSetter: (p: any) => { const t = String(p.newValue ?? "").trim(); api("PATCH", `/api/vsources/${p.data.key}`, { umd: t }).then(() => setMsg({ text: t ? `UMD name set to "${t}"` : "UMD name cleared (uses the source name)" })).catch((e: any) => setMsg({ text: e.message, error: true })); return false; },
+        cellRenderer: (p: any) => { if (p.data.key < 0) return null; const v = list.find((x) => x.id === p.data.key); return v?.umd ? <span data-testid="umd-cell">{v.umd}</span> : <span className="muted" data-testid="umd-cell">{v?.name}</span>; } }] : []),
       { headerName: "", colId: "del", pinned: "left", width: 44, cellRenderer: (p: any) => p.data.key < 0 ? null : <button className="lockbtn" title="delete" onClick={() => {
         if (!confirm(`Delete ${raw(p.data.key, "name")}?`)) return;
         (isSrc ? deleteSource(p.data.key, raw(p.data.key, "name")) : api("DELETE", `/api/vdests/${p.data.key}`)).catch((e: any) => setMsg({ text: e.message, error: true }));
@@ -516,4 +529,107 @@ function Side({ state, alerts, clear }: any) {
     <h3>Keyboard shortcuts</h3>
     <dl className="keys"><dt>Enter</dt><dd>queue (or route, in Direct)</dd><dt>Ctrl+⏎</dt><dd>TAKE queued</dd><dt>Esc</dt><dd>cancel edit</dd><dt>Shift+click / arrows</dt><dd>select range</dd><dt>Ctrl+C / Ctrl+V</dt><dd>copy / paste (Excel TSV)</dd><dt>Ctrl+D</dt><dd>fill down</dd><dt>Del</dt><dd>clear the cell, then Enter</dd><dt>@name</dt><dd>force a name</dd></dl>
   </aside>;
+}
+
+const TSL_PORTS: Record<string, Record<string, number>> = { "3.1": { udp: 4490, tcp: 5727 }, "5.0": { udp: 4492, tcp: 5729 } };
+const blankDev = () => ({ name: "", enabled: true, protocol: "5.0", transport: "udp", direction: "in", host: "", port: 4492, listenPort: 4492, screen: 0, brightness: 3, pgmBit: 1, pvwBit: 2, timeoutS: 0, refreshS: 5, inMap: [] as any[], outMap: [] as any[] });
+const ago = (t: number | null) => (t ? `${Math.max(0, Math.round((Date.now() - t) / 1000))} s ago` : "never");
+function tslPill(s: any) {
+  if (!s) return null;
+  const parts: any[] = [];
+  if (!s.enabled) return <span className="pill down" data-testid={`tsl-status-${s.name}`}>disabled</span>;
+  if (s.in) parts.push(<span key="i" className={`pill ${s.in.error ? "down" : s.in.online ? "up" : "idle"}`} title={s.in.error ?? `listening on ${s.in.port ?? "?"} · last ${ago(s.in.lastRx)}`}>IN {s.in.error ? "error" : s.in.online ? "receiving" : `listening :${s.in.port ?? "?"}`}</span>);
+  if (s.out) parts.push(<span key="o" className={`pill ${s.out.error ? "down" : s.out.connected ? "up" : "idle"}`} title={s.out.error ?? `last sent ${ago(s.out.lastTx)}`}>OUT {s.out.error ? "error" : s.out.connected ? "sending" : "connecting"}</span>);
+  return <span data-testid={`tsl-status-${s.name}`}>{parts}</span>;
+}
+function MapEditor({ label, rows, onChange, state, testId }: any) {
+  const set = (i: number, k: string, v: any) => onChange(rows.map((r: any, j: number) => (j === i ? { ...r, [k]: v } : r)));
+  return <div className="tsl-map" data-testid={testId}>
+    <h4>{label}</h4>
+    <table className="tokens"><thead><tr><th>TSL address</th><th>Destination</th><th></th></tr></thead><tbody>
+      {rows.map((r: any, i: number) => <tr key={i}>
+        <td><input type="number" min={0} value={r.addr} data-testid={`${testId}-addr-${i}`} onChange={(e) => set(i, "addr", e.target.value === "" ? "" : +e.target.value)} /></td>
+        <td><select value={r.vdest ?? ""} data-testid={`${testId}-dest-${i}`} onChange={(e) => set(i, "vdest", +e.target.value)}><option value="">—</option>{state.vdests.map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></td>
+        <td><button className="lockbtn" onClick={() => onChange(rows.filter((_: any, j: number) => j !== i))}>✕</button></td></tr>)}
+    </tbody></table>
+    <button data-testid={`${testId}-add`} onClick={() => { const last = rows[rows.length - 1]; onChange([...rows, { addr: last && last.addr !== "" ? +last.addr + 1 : 1, vdest: "" }]); }}>+ Row</button>
+  </div>;
+}
+function TslPage({ state, setMsg }: any) {
+  const [list, setList] = useState<any[]>([]); const [edit, setEdit] = useState<any | null>(null); const [seen, setSeen] = useState<any[]>([]);
+  const load = useCallback(() => api("GET", "/api/tsl/devices").then((r: any) => setList(r.devices)).catch((e: any) => setMsg({ text: e.message, error: true })), [setMsg]);
+  useEffect(() => { load(); }, [load, state.tsl?.length]);
+  useEffect(() => {
+    if (!edit?.id || edit.direction === "out") { setSeen([]); return; }
+    const f = () => api("GET", `/api/tsl/devices/${edit.id}/seen`).then(setSeen).catch(() => {}); f(); const t = setInterval(f, 1000); return () => clearInterval(t);
+  }, [edit?.id, edit?.direction]);
+  const status = (id: number) => state.tsl?.find((s: any) => s.id === id);
+  const F = (k: string, v: any) => setEdit((e: any) => {
+    const n = { ...e, [k]: v };
+    if (k === "protocol" || k === "transport") { const def = TSL_PORTS[n.protocol][n.transport], old = TSL_PORTS[e.protocol][e.transport]; if (+e.port === old) n.port = def; if (+e.listenPort === old) n.listenPort = def; }
+    if (k === "protocol" && v === "3.1" && n.name.toLowerCase().includes("carbonite")) { n.pgmBit = 2; n.pvwBit = 1; }
+    return n;
+  });
+  const save = async () => {
+    const body = { ...edit, inMap: edit.inMap.filter((m: any) => m.addr !== "" && m.vdest !== ""), outMap: edit.outMap.filter((m: any) => m.addr !== "" && m.vdest !== "") };
+    try { const d = edit.id ? await api("PUT", `/api/tsl/devices/${edit.id}`, body) : await api("POST", "/api/tsl/devices", body); setEdit(d); load(); setMsg({ text: `saved ${d.name}` }); }
+    catch (x: any) { setMsg({ text: `Not saved — ${x.message}`, error: true }); }
+  };
+  const ins = edit && edit.direction !== "out", outs = edit && edit.direction !== "in";
+  return <div className="tsl-page" data-testid="tsl-page">
+    <table className="tokens" data-testid="tsl-list"><thead><tr><th>Name</th><th>Protocol</th><th>Direction</th><th>IP</th><th>Port</th><th>Status</th><th></th></tr></thead>
+      <tbody>{list.length ? list.map((d) => <tr key={d.id} className={edit?.id === d.id ? "on" : ""} data-testid={`tsl-row-${d.name}`}>
+        <td>{d.name}</td><td>TSL {d.protocol} {d.transport.toUpperCase()}</td><td>{d.direction}</td><td className="mono">{d.host || "any"}</td>
+        <td className="mono">{d.direction !== "out" ? `in :${d.listenPort}` : ""}{d.direction === "both" ? " · " : ""}{d.direction !== "in" ? `out :${d.port}` : ""}</td><td>{tslPill(status(d.id))}</td>
+        <td><button data-testid={`tsl-edit-${d.name}`} onClick={() => setEdit(JSON.parse(JSON.stringify(d)))}>Edit</button> <button data-testid={`tsl-del-${d.name}`} onClick={async () => { if (!confirm(`Delete ${d.name}?`)) return; await api("DELETE", `/api/tsl/devices/${d.id}`).catch((e: any) => setMsg({ text: e.message, error: true })); if (edit?.id === d.id) setEdit(null); load(); }}>✕</button></td></tr>)
+        : <tr><td colSpan={7} className="muted">No TSL devices.</td></tr>}</tbody></table>
+    <p><button className="primary" data-testid="tsl-add" onClick={() => setEdit(blankDev())}>Add device</button></p>
+    {edit && <div className="tsl-edit" data-testid="tsl-editor">
+      <div className="cfg-size">
+        <label>Name<input data-testid="tsl-name" value={edit.name} onChange={(e) => F("name", e.target.value)} /></label>
+        <label>Protocol<select data-testid="tsl-protocol" value={edit.protocol} onChange={(e) => F("protocol", e.target.value)}><option value="5.0">TSL 5.0</option><option value="3.1">TSL 3.1</option></select></label>
+        <label>Transport<select data-testid="tsl-transport" value={edit.transport} onChange={(e) => F("transport", e.target.value)}><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+        <label>Direction<select data-testid="tsl-direction" value={edit.direction} onChange={(e) => F("direction", e.target.value)}><option value="in">In (tally from device)</option><option value="out">Out (UMD + tally to device)</option><option value="both">Both</option></select></label>
+        <label>IP<input data-testid="tsl-host" value={edit.host} placeholder={edit.direction === "in" ? "any" : "e.g. 10.0.1.60"} onChange={(e) => F("host", e.target.value)} /></label>
+        {ins && <label>Listen port<input data-testid="tsl-listen" type="number" value={edit.listenPort} onChange={(e) => F("listenPort", +e.target.value)} /></label>}
+        {outs && <label>Device port<input data-testid="tsl-port" type="number" value={edit.port} onChange={(e) => F("port", +e.target.value)} /></label>}
+        <label className="toggle"><input type="checkbox" data-testid="tsl-enabled" checked={edit.enabled} onChange={(e) => F("enabled", e.target.checked)} /> Enabled</label>
+      </div>
+      <div className="cfg-size">
+        {edit.protocol === "3.1" && <><label>Program = tally<select data-testid="tsl-pgmbit" value={edit.pgmBit} onChange={(e) => F("pgmBit", +e.target.value)}>{[1, 2, 3, 4].map((n) => <option key={n}>{n}</option>)}</select></label>
+          <label>Preview = tally<select data-testid="tsl-pvwbit" value={edit.pvwBit} onChange={(e) => F("pvwBit", +e.target.value)}>{[1, 2, 3, 4].map((n) => <option key={n}>{n}</option>)}</select></label></>}
+        {outs && edit.protocol === "5.0" && <label>Screen<input type="number" data-testid="tsl-screen" value={edit.screen} onChange={(e) => F("screen", +e.target.value)} /></label>}
+        {outs && <label>Brightness<select value={edit.brightness} onChange={(e) => F("brightness", +e.target.value)}>{[0, 1, 2, 3].map((n) => <option key={n}>{n}</option>)}</select></label>}
+        {outs && <label>Refresh (s)<input type="number" min={1} value={edit.refreshS} onChange={(e) => F("refreshS", +e.target.value)} /></label>}
+        {ins && <label>Offline after (s, 0 = never)<input type="number" min={0} data-testid="tsl-timeout" value={edit.timeoutS} onChange={(e) => F("timeoutS", +e.target.value)} /></label>}
+      </div>
+      <div className="tsl-maps">
+        {ins && <MapEditor label="Tally in: address → destination" rows={edit.inMap} onChange={(r: any) => F("inMap", r)} state={state} testId="tsl-inmap" />}
+        {outs && <MapEditor label="UMD out: address → destination" rows={edit.outMap} onChange={(r: any) => F("outMap", r)} state={state} testId="tsl-outmap" />}
+        {ins && edit.id && <div className="tsl-map"><h4>Received</h4><table className="tokens" data-testid="tsl-seen"><thead><tr><th>Address</th><th>Tally</th><th>Text</th><th>Destination</th></tr></thead><tbody>
+          {seen.length ? seen.map((r) => <tr key={r.addr}><td className="mono">{r.addr}</td><td>{r.pgm && <i className="tl pgm" />}{r.pvw && <i className="tl pvw" />}</td><td>{r.text}</td>
+            <td>{r.vdest != null ? vdName(state, r.vdest) : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={4} className="muted">Nothing received.</td></tr>}</tbody></table></div>}
+      </div>
+      <p><button className="primary" data-testid="tsl-save" onClick={save}>Save</button> <button onClick={() => setEdit(null)}>Close</button></p>
+    </div>}
+  </div>;
+}
+function TallyPage({ state, setMsg }: any) {
+  const [q, setQ] = useState("");
+  const st = state.srcTally ?? {}, ov = state.overrides ?? {};
+  const list = state.vsources.filter((v: any) => v.name.toLowerCase().includes(q.toLowerCase()));
+  const set = (id: number, s: string | null) => api("PUT", `/api/tally/override/${id}`, { state: s }).catch((e: any) => setMsg({ text: e.message, error: true }));
+  const n = Object.keys(ov).length;
+  return <div className="tally-page" data-testid="tally-page">
+    <div className="cfg-size"><input placeholder="filter sources" value={q} onChange={(e) => setQ(e.target.value)} />
+      <button data-testid="tally-clear" disabled={!n} onClick={() => api("DELETE", "/api/tally/override").then(() => setMsg({ text: "overrides cleared" }))}>Clear overrides{n ? ` (${n})` : ""}</button>
+      <span className="muted">{Object.values(st).filter((x) => x !== "pvw").length} program · {Object.values(st).filter((x) => x !== "pgm").length} preview</span></div>
+    <table className="tokens tally"><thead><tr><th>Source</th><th>UMD</th><th>Tally</th><th>Force</th></tr></thead><tbody>
+      {list.map((v: any) => <tr key={v.id} data-testid={`tally-row-${v.name}`}>
+        <td><span className={`k ${badgeKind(v)}`}>{({ src: "SRC", vs: "VIRT", sub: "BUS" } as any)[badgeKind(v)]}</span> {v.name}</td>
+        <td className="muted">{v.kind === "bus" ? `→ ${underName(state, v.id, v.carries?.[0] ?? 0) ?? "—"}` : v.umd || v.name}</td>
+        <td data-testid={`tally-state-${v.name}`} data-tally={st[v.id] ?? "off"}>{(st[v.id] === "pgm" || st[v.id] === "both") && <i className="tl pgm" />}{(st[v.id] === "pvw" || st[v.id] === "both") && <i className="tl pvw" />}</td>
+        <td className="force">{(["pgm", "pvw", "off"] as const).map((s) => <button key={s} className={ov[v.id] === s ? `on f-${s}` : ""} data-testid={`force-${s}-${v.name}`} onClick={() => set(v.id, ov[v.id] === s ? null : s)}>{s.toUpperCase()}</button>)}</td></tr>)}
+    </tbody></table>
+  </div>;
 }

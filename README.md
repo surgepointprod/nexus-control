@@ -146,6 +146,29 @@ Badges: `SRC` source (green), `VIRT` virtual (blue), `BUS` bus (purple). The `@`
 
 **UI wording.** "Virtual Sources" is now **Virtuals**. Queued, untaken routes (yellow cells, TAKE fires them) are **pending**. Routes waiting for router confirmation are **confirming** (⏳).
 
+## TSL tally and UMD names (v0.10, M4)
+
+Every Source and Virtual has a **UMD name** (Configuration → Sources / Virtuals, column "UMD name"; blank = use the name). It round-trips in CSV as `umd_name`. A Bus shows the UMD name of whatever is routed into it.
+
+**Configuration → TSL devices** lists any number of TSL devices: name, IP, port, protocol TSL 3.1 / 5.0 (default 5.0), UDP / TCP, direction in / out / both, enabled.
+
+- **In (tally from a switcher):** map TSL address → destination. Program is red, preview green; tally follows the route back to every Source / Virtual / Bus feeding that destination, OR'd across devices. The "Received" table shows the addresses actually arriving. 3.1 has selectable program/preview tally bits.
+- **Out (UMD + tally to a multiviewer):** map TSL index → destination. Nexus sends the routed source's UMD name and tally on every change plus a periodic refresh. 5.0 on TCP is DLE/STX wrapped.
+- **Tally** page: live tally per source, plus force program / preview / off for testing, and "clear all overrides".
+- API: `GET/POST /api/tsl/devices`, `PUT/DELETE /api/tsl/devices/:id`, `GET /api/tsl/devices/:id/seen`, `GET /api/tally`, `PUT /api/tally/override/:id {state}`, `DELETE /api/tally/override`; `srcTally`/`destTally` are in `/api/state` and WS snapshots, with `srctally` / `tsl` events. Device faults appear in Alerts.
+- Simulators: `npm run tsl:sim -- switcher|display ...`; tests `npm test`, `npm run e2e:tsl`.
+
+### Ross Carbonite (tally in)
+1. Nexus: add a device, Direction **In**, protocol 3.1 (or 5.0), UDP, Listen port (default 4490 for 3.1 / 4492 for 5.0), IP = the Carbonite's IP (or blank for any). For 3.1 keep Program = tally 2, Preview = tally 1 (auto when the name contains "Carbonite").
+2. Carbonite DashBoard → Configuration → Devices → Add device, Type **TSL UMD**, Driver TSL 3.1 or TSL 5, IP = Nexus server, port = the Nexus listen port, same UDP/TCP, Screen 0, header off, offset 0.
+3. Assign TSL addresses to the Carbonite inputs, map those addresses to the destinations that feed them in Nexus, and confirm in "Received".
+
+### Ultrix multiviewer (UMD + tally out)
+1. Nexus: add a device, Direction **Out**, IP = Ultrix, protocol 5.0, port 4492 UDP / 5729 TCP (3.1: 4490 / 5727). Map index → destination for each PiP.
+2. Ultrix DashBoard: enable the TSL input and set each PiP's TSL ID to the mapped index; in UltriScape enable UMD text and tally on the PiPs.
+
+Not hardware tested yet; Carbonite address offset (0- vs 1-based) should be checked with the Received table. Tally is not on Companion buttons by design.
+
 ## Hardware test checklist (real Ultrix)
 
 The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, srcHi, srcLo]` (cmds 129–132, 149, 151) matches the simulator, but **it has not been verified on hardware yet**. Do the first test with a single spare destination.

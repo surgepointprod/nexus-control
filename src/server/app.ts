@@ -8,6 +8,7 @@ import { Store } from "../engine/store.js";
 import { Swp08Driver } from "../swp08/driver.js";
 import { UltrixSimulator } from "../sim/simulator.js";
 import { Auth } from "./auth.js";
+import { TslHub } from "../tsl/hub.js";
 import { importCsv, importRows, applyRows, toCsv, Kind, subsToCsv, importSubs, importSubsCsv } from "../engine/csv.js";
 
 export interface AppConfig {
@@ -41,6 +42,7 @@ export async function buildApp(cfg: AppConfig) {
   const target = () => (conn.useSimulator ? { ...conn, host: "127.0.0.1", port: simPort! } : conn);
   const driver = new Swp08Driver({ host: conn.host, port: conn.port, levels: cfg.levels, matrixModeSwap: conn.matrixModeSwap, debugFrames: conn.debugFrames, dumpWaitMs: cfg.dumpWaitMs });
   const engine = new Engine(store, driver, { sources: cfg.sources, dests: cfg.dests, levels: cfg.levels });
+  const tsl = new TslHub(engine, store);
   const auth = new Auth(store); auth.ensureUser(cfg.user, cfg.password);
   driver.on("state", (up) => engine.setRouterUp(up));
   driver.on("status", () => engine.emit("change", { type: "connstatus" }));
@@ -68,7 +70,7 @@ export async function buildApp(cfg: AppConfig) {
 
   app.get("/api/health", async () => ({ ok: true, routerUp: engine.routerUp }));
   /** For clients (Companion) to check compatibility before logging in. `api` bumps on breaking changes. */
-  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing"] }));
+  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing", "tsl", "umd"] }));
   // named, revocable API tokens (Configuration → API tokens); the secret is shown once on create
   app.get("/api/tokens", async () => auth.listApiTokens());
   app.post("/api/tokens", async (req) => { const t = auth.createApiToken(String((req.body as any)?.name ?? ""), user(req).split(":")[0]); engine.log(user(req), "token.create", { name: t.name }); return t; });
@@ -80,8 +82,9 @@ export async function buildApp(cfg: AppConfig) {
     return { token };
   });
   app.post("/api/logout", async (req) => { auth.logout(bearer(req.headers.authorization)!); return { ok: true }; });
-  app.get("/api/state", async () => ({ ...engine.snapshot(), driver: driver.stats, connection: connStatus() }));
+  app.get("/api/state", async () => (fullState()));
   app.get("/api/debug/frames", async () => ({ enabled: conn.debugFrames, frames: driver.frameLog }));
+  const fullState = () => ({ ...engine.snapshot(), ...tsl.snapshot(), driver: driver.stats, connection: connStatus() });
   const connStatus = () => ({ settings: conn, connected: driver.up, target: { host: driver.target.host, port: driver.target.port }, simulator: sim ? { port: simPort } : null, ...driver.status });
   app.get("/api/config/connection", async () => connStatus());
   app.put("/api/config/connection", async (req) => {
@@ -101,6 +104,15 @@ export async function buildApp(cfg: AppConfig) {
     return connStatus();
   });
   app.get("/api/log", async () => engine.recentLog());
+  // TSL tally / UMD
+  app.get("/api/tsl/devices", async () => ({ devices: [...tsl.devices.values()], status: tsl.status() }));
+  app.post("/api/tsl/devices", async (req) => tsl.create(req.body ?? {}, user(req)));
+  app.put("/api/tsl/devices/:id", async (req) => tsl.update(id(req), req.body ?? {}, user(req)));
+  app.delete("/api/tsl/devices/:id", async (req) => { tsl.remove(id(req), user(req)); return { ok: true }; });
+  app.get("/api/tsl/devices/:id/seen", async (req) => tsl.seen(id(req)));
+  app.get("/api/tally", async () => tsl.snapshot());
+  app.put("/api/tally/override/:id", async (req) => { const s = (req.body as any)?.state; if (!["pgm", "pvw", "both", "off", null].includes(s)) throw new Error("state must be pgm, pvw, both, off or null"); tsl.setOverride(id(req), s, user(req)); return tsl.snapshot(); });
+  app.delete("/api/tally/override", async (req) => { tsl.clearOverrides(user(req)); return tsl.snapshot(); });
   const user = (req: any) => req.user as string;
   const id = (req: any) => +(req.params as any).id;
   app.post("/api/take", async (req) => {
@@ -120,6 +132,7 @@ export async function buildApp(cfg: AppConfig) {
   app.patch("/api/vsources/:id", async (req) => {
     const b = req.body as any;
     if (b.description !== undefined || b.carries !== undefined) engine.updateSubscription(id(req), { description: b.description, carries: b.carries }, user(req));
+    if (b.umd !== undefined) engine.setUmd(id(req), String(b.umd ?? ""), user(req));
     if (b.name === undefined) return { ok: true };
     const n = String(b.name ?? "").trim(); if (!n) throw new Error("name required");
     if ([...engine.vsources.values()].some((v) => v.id !== id(req) && v.name.toLowerCase() === n.toLowerCase())) throw new Error(`name "${n}" exists`);
@@ -207,7 +220,7 @@ export async function buildApp(cfg: AppConfig) {
       ws.token = u.searchParams.get("token"); ws.alive = true;
       ws.on("pong", () => { ws.alive = true; });
       ws.on("message", (m: any) => { try { if (JSON.parse(String(m)).type === "ping") ws.send(JSON.stringify({ type: "pong", ts: Date.now() })); } catch { /* ignore */ } });
-      ws.send(JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats, connection: connStatus() } }));
+      ws.send(JSON.stringify({ type: "snapshot", state: fullState() }));
     });
   });
   // keep-alive: protocol ping every WS_PING_MS; a client that misses one is dropped (it reconnects and gets a fresh snapshot)
@@ -219,14 +232,15 @@ export async function buildApp(cfg: AppConfig) {
     for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(msg);
     if (!snapTimer) snapTimer = setTimeout(() => {
       snapTimer = undefined;
-      const s = JSON.stringify({ type: "snapshot", state: { ...engine.snapshot(), driver: driver.stats, connection: connStatus() } });
+      const s = JSON.stringify({ type: "snapshot", state: fullState() });
       for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(s);
     }, 50);
   });
 
   return {
     app, engine, driver, store, auth, get sim() { return sim; },
-    async start() { await ensureSim(conn.useSimulator); driver.reconfigure(target()); await app.listen({ port: cfg.httpPort, host: cfg.host ?? "127.0.0.1" }); return (app.server.address() as any).port as number; },
-    async stop() { clearInterval(pinger); driver.stop(); await ensureSim(false); for (const c of wss.clients) c.terminate(); await app.close(); store.flush(); },
+    tsl,
+    async start() { tsl.start(); await ensureSim(conn.useSimulator); driver.reconfigure(target()); await app.listen({ port: cfg.httpPort, host: cfg.host ?? "127.0.0.1" }); return (app.server.address() as any).port as number; },
+    async stop() { await tsl.stop(); clearInterval(pinger); driver.stop(); await ensureSim(false); for (const c of wss.clients) c.terminate(); await app.close(); store.flush(); },
   };
 }

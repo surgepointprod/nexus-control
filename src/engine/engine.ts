@@ -9,11 +9,11 @@ export type Target = { t: "p"; port: number } | { t: "v"; id: number; level?: nu
 /** kind "bus": a Magnum-style Subscription — a named logical bus with no physical port. Its levels are set by routing a
  *  source into it (each level references another source/virtual/subscription), and destinations can follow it. */
 export type SourceKind = "source" | "virtual" | "bus";
-export interface VSource { id: number; name: string; kind: SourceKind; levels: Record<number, Target>; description?: string; carries?: number[] }
+export interface VSource { id: number; name: string; kind: SourceKind; levels: Record<number, Target>; description?: string; carries?: number[]; /** logical UMD label (TSL); empty = use the name */ umd?: string }
 export interface VDest { id: number; name: string; levels: Record<number, number> }
 export interface Lock { mode: "lock" | "protect"; owner: string }
 export interface VTakeResult { followed?: { level: number; dest: number }[]; routed: { level: number; dest: number; src: number }[]; held: { level: number; reason: string }[]; skipped: { level: number; reason: string }[] }
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 export type Policy = "flag" | "follow" | "reassert";
 export interface RouterPort { connectXpt(level: number, dest: number, src: number): Promise<void>; interrogate?(level: number, dest: number): Promise<void> }
 export interface TakeResult { routed: { level: number; src: number }[]; held: { level: number; reason: string }[]; unresolved: number[] }
@@ -57,9 +57,10 @@ export class Engine extends EventEmitter {
   // ---------- persistence ----------
   private loadSources() {
     this.vsources.clear();
-    for (const r of this.store.all("SELECT id, name, kind, description, carries FROM virtual_source")) {
+    for (const r of this.store.all("SELECT id, name, kind, description, carries, umd FROM virtual_source")) {
       const kind: SourceKind = r.kind === "virtual" || r.kind === "bus" ? r.kind : "source";
       const v: VSource = { id: r.id, name: r.name, kind, levels: {} };
+      if (kind !== "bus" && r.umd) v.umd = r.umd;
       if (kind === "bus") { v.description = r.description ?? ""; v.carries = r.carries ? JSON.parse(r.carries) : this.levels.map((_, i) => i); }
       this.vsources.set(r.id, v); this.nextVs = Math.max(this.nextVs, r.id + 1);
     }
@@ -82,6 +83,7 @@ export class Engine extends EventEmitter {
     for (const r of this.store.all("SELECT * FROM vdest_level")) { const v = this.vdests.get(r.vd_id); if (v) v.levels[r.level] = r.dest; }
     for (const r of this.store.all("SELECT * FROM vlock")) this.locks.set(r.vd_id, { mode: r.mode, owner: r.owner });
     if (ver && ver < 5) this.migrateV5();
+    if (ver && ver < 6) { this.store.run("INSERT OR REPLACE INTO setting VALUES ('schema_version', ?)", [String(SCHEMA_VERSION)]); this.log("system", "migrate.v6", { umd: "added UMD name column (empty = source name)" }); }
   }
 
   /** Human-readable notes from the last schema migration (shown once in the UI and logged). */
@@ -348,6 +350,30 @@ export class Engine extends EventEmitter {
     const t = v.levels[level];
     if (!t) return v.kind === "bus" && v.carries!.includes(level);
     return t.t === "v" && this.endsAtEmptyBus(t.id, t.level ?? level, depth + 1);
+  }
+  /** Set (or with "" clear) a source / virtual's UMD label. Buses have none: they show what is routed into them. */
+  setUmd(id: number, umd: string, actor = "system") {
+    const v = this.vsources.get(id); if (!v) throw new Error("unknown vsource");
+    if (v.kind === "bus") throw new Error("a bus shows the UMD name of what is routed into it");
+    const t = String(umd ?? "").trim().slice(0, 64);
+    if ((v.umd ?? "") === t) return;
+    if (t) v.umd = t; else delete v.umd;
+    this.store.run("UPDATE virtual_source SET umd=? WHERE id=?", [t || null, id]);
+    this.log(actor, "vsource.umd", { id, umd: t }); this.emit("change", { type: "vsource", id });
+  }
+  /** The label a UMD shows for a source: its UMD name, else its name; a bus shows what is routed into it (first carried level). */
+  umdName(id: number | null | undefined, depth = 0): string {
+    const v = id == null ? undefined : this.vsources.get(id); if (!v || depth > MAX_DEPTH) return "";
+    if (v.kind === "bus") { for (const l of v.carries ?? []) { const t = v.levels[l]; if (t?.t === "v") return this.umdName(t.id, depth + 1); } return ""; }
+    return v.umd || v.name;
+  }
+  /** id plus every source / virtual / bus it is built from or carries (what gets tally when it is on air) */
+  upstream(id: number, out = new Set<number>(), depth = 0): Set<number> {
+    if (out.has(id) || depth > MAX_DEPTH * 4) return out;
+    const v = this.vsources.get(id); if (!v) return out;
+    out.add(id);
+    for (const t of Object.values(v.levels)) if (t.t === "v") this.upstream(t.id, out, depth + 1);
+    return out;
   }
   renameVSource(id: number, name: string) {
     const v = this.vsources.get(id); if (!v) throw new Error("unknown vsource");

@@ -26,7 +26,9 @@ export class Store {
       // v4: subscriptions (kind "bus") — description and the levels they carry (JSON array)
       "ALTER TABLE virtual_source ADD COLUMN description TEXT", "ALTER TABLE virtual_source ADD COLUMN carries TEXT",
       // v0.9: named, revocable API tokens (Companion etc.) alongside login sessions
-      "ALTER TABLE token ADD COLUMN name TEXT", "ALTER TABLE token ADD COLUMN kind TEXT", "ALTER TABLE token ADD COLUMN last_used INTEGER"]) { try { db.run(sql); } catch { /* already there */ } }
+      "ALTER TABLE token ADD COLUMN name TEXT", "ALTER TABLE token ADD COLUMN kind TEXT", "ALTER TABLE token ADD COLUMN last_used INTEGER",
+      // v0.10 (schema 6): logical UMD label per source / virtual (TSL)
+      "ALTER TABLE virtual_source ADD COLUMN umd TEXT"]) { try { db.run(sql); } catch { /* already there */ } }
   }
 
   static async open(file?: string): Promise<Store> {

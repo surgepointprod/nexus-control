@@ -94,7 +94,7 @@ try {
   // CSV round trip
   const csv: string = await s.call("GET", "/api/config/sources/csv");
   const vcsv: string = await s.call("GET", "/api/config/virtuals/csv");
-  assert(csv.split("\n")[0] === "name,ultrix_id,levels" && !/SHOW/.test(csv) && /SHOW,CAM1,CAM1/.test(vcsv) && /\nCAM1,21,/.test(csv), "CSV export: Sources as one 1-based Ultrix ID + levels, Virtuals as source names");
+  assert(csv.split("\n")[0] === "name,ultrix_id,levels,umd_name" && !/SHOW/.test(csv) && /SHOW,CAM1,CAM1/.test(vcsv) && /\nCAM1,21,/.test(csv), "CSV export: Sources as one 1-based Ultrix ID + levels, Virtuals as source names");
   let bad: any; try { await s.call("POST", "/api/config/dests/import", { csv: "name,ultrix_id\nX,9999\n" }); } catch (e) { bad = e; }
   assert(bad?.status === 400 && /out of range/.test(bad.message), "CSV import validates before changing anything");
   const imp = await s.call("POST", "/api/config/dests/import", { csv: "name\tultrix_id\tlevels\nMON A\t282\tV, A1\nNEW 1\t10\tV\n" });

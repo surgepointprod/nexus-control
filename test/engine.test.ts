@@ -182,8 +182,8 @@ describe("virtual sources × virtual destinations", () => {
     expect(okv).toMatchObject({ ok: true, created: 1 });
     const pgm = [...e.vsources.values()].find((v) => v.name === "PGM")!;
     expect(pgm.kind).toBe("virtual"); expect(e.resolve(pgm.id, 0)).toBe(0); expect(e.resolve(pgm.id, 1)).toBe(4); expect(e.resolve(pgm.id, 2)).toBe(4);
-    expect(parseCsv(toCsv(e, "sources"))).toEqual([["name", "ultrix_id", "levels"], ["CAM, 1", "1", "V"], ["MIC3", "5", "A1, A2"], ["MIC3 B", "7", "V, A1"]]);
-    expect(parseCsv(toCsv(e, "virtuals"))[1]).toEqual(["PGM", "CAM, 1", "MIC3.A2", "MIC3", ...Array(14).fill("")]);
+    expect(parseCsv(toCsv(e, "sources"))).toEqual([["name", "ultrix_id", "levels", "umd_name"], ["CAM, 1", "1", "V", ""], ["MIC3", "5", "A1, A2", ""], ["MIC3 B", "7", "V, A1", ""]]);
+    expect(parseCsv(toCsv(e, "virtuals"))[1]).toEqual(["PGM", "CAM, 1", "MIC3.A2", "MIC3", ...Array(14).fill(""), ""]);
     expect(toCsv(e, "sources")).not.toMatch(/PGM/);
     expect(importCsv(e, "dests", "name\tultrix_id\tlevels\nMON 1\t3\tV, A1\nMON 2\t5\t\n")).toMatchObject({ ok: true, created: 2 });
     expect(importCsv(e, "dests", "name,ultrix_id,levels\nMON 1,7,V\n")).toMatchObject({ ok: true, created: 0, updated: 1 });

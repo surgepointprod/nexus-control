@@ -5,7 +5,7 @@ import { BADGE, Col, Entry, NameState, suggest, parseClipboard, pasteEntries, fi
 
 export const theme = themeQuartz.withPart(colorSchemeDark).withParams({ fontSize: 12, rowHeight: 28, headerHeight: 30, spacing: 4, fontFamily: "var(--ui-font)" });
 
-export interface CellView { text: string; value?: string; sub?: string; subKind?: "src" | "vs" | "sub"; under?: string; title?: string; diverged?: boolean; pending?: boolean; lock?: "lock" | "protect"; muted?: boolean; unmapped?: boolean; nolvl?: boolean; port?: string }
+export interface CellView { text: string; value?: string; sub?: string; subKind?: "src" | "vs" | "sub"; under?: string; title?: string; diverged?: boolean; pending?: boolean; lock?: "lock" | "protect"; muted?: boolean; unmapped?: boolean; nolvl?: boolean; port?: string; /** TSL tally of the source shown */ tally?: "pgm" | "pvw" | "both" }
 export interface GridCol { id: Col; header: string; pinned?: boolean; width?: number; editable?: boolean; suggest?: boolean; placeholder?: string }
 export const ck = (row: number, col: Col) => `${row}|${col}`;
 
@@ -104,14 +104,14 @@ export function SpreadGrid(props: Props) {
       cellClass: (p) => {
         const v = cell(p.data.key, c.id), k = ck(p.data.key, c.id);
         return ["xc", v.sub ? (v.subKind === "src" ? "sub srcsub" : v.subKind === "sub" ? "sub bussub" : "sub") : "", v.diverged ? "div" : "", v.pending ? "pend" : "", v.lock ? "lock" : "", v.muted ? "muted" : "", v.unmapped ? "unmapped" : "", v.nolvl ? "nolvl" : "", c.id === "name" ? "namecol" : "",
-          presets.has(k) ? "preset" : "", errors.has(k) ? "err" : "", inSel(p.rowIndex!, c.id) ? "sel" : "", c.id === "all" ? "allcol" : ""].filter(Boolean);
+          presets.has(k) ? "preset" : "", errors.has(k) ? "err" : "", inSel(p.rowIndex!, c.id) ? "sel" : "", c.id === "all" ? "allcol" : "", v.tally ? `t-${v.tally}` : ""].filter(Boolean);
       },
       tooltipValueGetter: (p) => { const k = ck(p.data.key, c.id); return errors.get(k) ?? (presets.has(k) ? `queued: ${presets.get(k)}` : cell(p.data.key, c.id).title); },
       cellRenderer: (p: any) => {
         const k = ck(p.data.key, c.id), v = cell(p.data.key, c.id), pre = presets.get(k);
         return <span className="cv" data-cell={k}>
           {pre !== undefined ? <><b className="pre">{pre}</b><s className="phys">{v.text}</s></> : v.sub ? <><b className={v.subKind ?? "vs"}>{v.sub}</b>{v.under && <span className="under">{v.under}</span>}<span className="phys">{v.text}</span></> : <><span>{v.text}</span>{v.port && <span className="phys">{v.port}</span>}</>}
-          <span className="badges">{v.pending && <i title="pending">⏳</i>}{v.diverged && <i className="b-div" title="diverged">!</i>}{v.lock && <i className="b-lock" title={v.lock}>{v.lock === "lock" ? "🔒" : "P"}</i>}</span>
+          <span className="badges">{v.pending && <i title="pending">⏳</i>}{v.diverged && <i className="b-div" title="diverged">!</i>}{v.lock && <i className="b-lock" title={v.lock}>{v.lock === "lock" ? "🔒" : "P"}</i>}{v.tally && <i className={`tl ${v.tally}`} data-testid="tally" data-tally={v.tally} title={v.tally === "both" ? "program + preview" : v.tally === "pgm" ? "program" : "preview"} />}</span>
         </span>;
       },
     })),

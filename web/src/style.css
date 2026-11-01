@@ -85,3 +85,14 @@ dl.keys{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;margin:0;font-si
 table.tokens { border-collapse: collapse; margin-top: 12px; font-size: 13px; }
 table.tokens th, table.tokens td { text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid rgba(255,255,255,.08); }
 table.tokens .muted { opacity: .6; }
+/* TSL tally */
+.tl{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 2px;vertical-align:middle}
+.tl.pgm{background:#e5322d;box-shadow:0 0 4px #e5322d}.tl.pvw{background:#2fbf4a;box-shadow:0 0 4px #2fbf4a}
+.tl.both{background:linear-gradient(90deg,#e5322d 50%,#2fbf4a 50%)}
+.xc.t-pgm,.xc.t-both{box-shadow:inset 3px 0 0 #e5322d}.xc.t-pvw{box-shadow:inset 3px 0 0 #2fbf4a}
+.pill.idle{background:#3a3f47;color:#cfd3da}
+.tsl-page,.tally-page{padding:12px}.tsl-edit{border-top:1px solid #2a2e35;margin-top:8px;padding-top:8px}
+.tsl-maps{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}.tsl-map h4{margin:8px 0 4px;font-weight:600}
+.tsl-map input[type=number]{width:90px}.tokens tr.on td{background:#1f2a3d}
+.tally .force button{min-width:44px;margin-right:2px}.tally .force button.on.f-pgm{background:#b3261e;color:#fff}.tally .force button.on.f-pvw{background:#1e8a35;color:#fff}.tally .force button.on.f-off{background:#555;color:#fff}
+.tally .k{font-size:10px;padding:0 4px;border-radius:3px;background:#2a2e35}

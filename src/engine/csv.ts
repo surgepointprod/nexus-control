@@ -46,14 +46,14 @@ export function simpleOf(e: Engine, kind: "sources" | "dests", id: number): { po
   for (const [l, t] of Object.entries(v?.levels ?? {}) as [string, any][]) { const p = kind === "dests" ? t : t.t === "p" ? t.port : undefined; if (p === undefined) continue; ports.add(p); levels.push(+l); }
   return { port: v?.levels[0] !== undefined ? (kind === "dests" ? v.levels[0] : v.levels[0].port) : [...ports][0], levels: levels.sort((a, b) => a - b), mixed: ports.size > 1 };
 }
-export interface SimpleRow { name: string; ultrixId: string; levels?: string }
+export interface SimpleRow { name: string; ultrixId: string; levels?: string; umd?: string }
 /** {name, ultrixId, levels:"all"|"V, A1–A4"} → the per-level row importRows works on (levels outside the set are unmapped). */
 export function expandSimple(e: Engine, rows: SimpleRow[]): { rows: ImportRow[]; errors: string[] } {
   const errors: string[] = [];
   const out = rows.map((r, i) => {
     const id = String(r.ultrixId ?? "").trim().replace(/^#/, ""); const ls = parseCarries(e, String(r.levels ?? ""));
     if (typeof ls === "string") { errors.push(`row ${i + 1} "${r.name}": ${ls}`); return { name: r.name, levels: {} }; }
-    return { name: r.name, levels: Object.fromEntries(e.levels.map((_, l) => [l, id && ls.includes(l) ? id : ""])) };
+    return { name: r.name, levels: Object.fromEntries(e.levels.map((_, l) => [l, id && ls.includes(l) ? id : ""])), ...(r.umd !== undefined ? { umd: String(r.umd) } : {}) };
   });
   return { rows: out, errors };
 }
@@ -66,15 +66,15 @@ export function applyRows(e: Engine, kind: Kind, rows: any[], opts: { replace?: 
 
 export function toCsv(e: Engine, kind: Kind): string {
   if (kind !== "virtuals") {
-    const rows = poolOf(e, kind).map((v) => { const s = simpleOf(e, kind, v.id); return [v.name, s.port === undefined ? "" : String(s.port + 1), s.levels.length ? carriesText(e, s.levels) : ""]; });
-    return [["name", "ultrix_id", "levels"], ...rows].map((r) => r.map(esc).join(",")).join("\n") + "\n";
+    const rows = poolOf(e, kind).map((v) => { const s = simpleOf(e, kind, v.id); const r = [v.name, s.port === undefined ? "" : String(s.port + 1), s.levels.length ? carriesText(e, s.levels) : ""]; if (kind === "sources") r.push((v as VSource).umd ?? ""); return r; });
+    return [["name", "ultrix_id", "levels", ...(kind === "sources" ? ["umd_name"] : [])], ...rows].map((r) => r.map(esc).join(",")).join("\n") + "\n";
   }
-  const head = ["name", ...e.levels];
-  const rows = (poolOf(e, kind) as VSource[]).map((v) => [v.name, ...e.levels.map((_, l) => { const t = v.levels[l]; return !t ? "" : refText(e, t); })]);
+  const head = ["name", ...e.levels, "umd_name"];
+  const rows = (poolOf(e, kind) as VSource[]).map((v) => [v.name, ...e.levels.map((_, l) => { const t = v.levels[l]; return !t ? "" : refText(e, t); }), v.umd ?? ""]);
   return [head, ...rows].map((r) => r.map(esc).join(",")).join("\n") + "\n";
 }
 
-export interface ImportRow { name: string; levels: Record<number, string> }
+export interface ImportRow { name: string; levels: Record<number, string>; /** UMD label (sources / virtuals); undefined = leave as is */ umd?: string }
 
 /** Validate rows and apply them as an upsert by name (replace=true also deletes rows absent from the import). All-or-nothing on validation errors. */
 export function importRows(e: Engine, kind: Kind, rows: ImportRow[], opts: { replace?: boolean; actor?: string } = {}) {
@@ -136,6 +136,7 @@ export function importRows(e: Engine, kind: Kind, rows: ImportRow[], opts: { rep
         }
       } catch (x: any) { failures.push(`"${r.name}" ${e.levels[l]}: ${x.message}`); }
     }
+    if (kind !== "dests" && r.umd !== undefined) { try { e.setUmd(id, r.umd, actor); } catch (x: any) { failures.push(`"${r.name}" UMD: ${x.message}`); } }
   }
   if (opts.replace) for (const [n, id] of existing) if (!names.has(n)) {
     try { kind === "dests" ? e.deleteVDest(id, actor) : e.deleteVSource(id, actor); removed++; } catch (x: any) { failures.push(`remove: ${x.message}`); }
@@ -148,15 +149,17 @@ export function importCsv(e: Engine, kind: Kind, text: string, opts: { replace?:
   if (!rows.length) return { ok: false as const, errors: ["empty CSV"] };
   const head = rows[0].map((h) => h.trim().toLowerCase().replace(/[\s-]+/g, "_"));
   if (head[0] === "name" && kind !== "virtuals" && (head.includes("ultrix_id") || head.includes("id"))) {
-    const ci = head.includes("ultrix_id") ? head.indexOf("ultrix_id") : head.indexOf("id"), li = head.indexOf("levels");
-    return applyRows(e, kind, rows.slice(1).map((r) => ({ name: r[0] ?? "", ultrixId: r[ci] ?? "", levels: li >= 0 ? r[li] ?? "" : "" })), opts);
+    const ci = head.includes("ultrix_id") ? head.indexOf("ultrix_id") : head.indexOf("id"), li = head.indexOf("levels"), ui = umdCol(head);
+    return applyRows(e, kind, rows.slice(1).map((r) => ({ name: r[0] ?? "", ultrixId: r[ci] ?? "", levels: li >= 0 ? r[li] ?? "" : "", ...(ui >= 0 && kind === "sources" ? { umd: r[ui] ?? "" } : {}) })), opts);
   }
   if (head[0] !== "name") return { ok: false as const, errors: [`first column header must be "name" (got "${rows[0][0]}")`] };
+  const ui = umdCol(head);
   const cols = head.slice(1).map((h) => e.levels.findIndex((l) => l.toLowerCase() === h));
-  const bad = head.slice(1).filter((_, i) => cols[i] < 0 && head[i + 1] !== "");
+  const bad = head.slice(1).filter((_, i) => cols[i] < 0 && head[i + 1] !== "" && i + 1 !== ui);
   if (bad.length) return { ok: false as const, errors: [`unknown level column(s): ${bad.join(", ")} (expected ${e.levels.join(", ")})`] };
-  return importRows(e, kind, rows.slice(1).map((r) => ({ name: r[0] ?? "", levels: Object.fromEntries(cols.map((l, i) => [l, r[i + 1] ?? ""]).filter(([l]) => (l as number) >= 0)) })), opts);
+  return importRows(e, kind, rows.slice(1).map((r) => ({ name: r[0] ?? "", levels: Object.fromEntries(cols.map((l, i) => [l, r[i + 1] ?? ""]).filter(([l]) => (l as number) >= 0)), ...(ui >= 0 && kind !== "dests" ? { umd: r[ui] ?? "" } : {}) })), opts);
 }
+const umdCol = (head: string[]) => head.findIndex((h) => h === "umd_name" || h === "umd");
 
 // ---------- Subscriptions (logical buses): name,description,carries ----------
 // carries: "all" (or blank) = every level, else level names / ranges like "V, A1–A4" (a hyphen works too).
