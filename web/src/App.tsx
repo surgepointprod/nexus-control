@@ -616,11 +616,11 @@ function TslPage({ state, setMsg }: any) {
       <div className="tsl-maps">
         {ins && <MapEditor label="Tally in: address → destination" rows={edit.inMap} onChange={(r: any) => F("inMap", r)} state={state} testId="tsl-inmap" />}
         {outs && !(edit.direction === "both" && edit.outUsesInMap) && <MapEditor label="UMD out: address → destination" rows={edit.outMap} onChange={(r: any) => F("outMap", r)} state={state} testId="tsl-outmap" />}
-        {ins && edit.id && <div className="tsl-map"><h4>Received</h4><table className="tokens" data-testid="tsl-seen"><thead><tr><th>Address</th><th>Tally</th><th>Text</th><th>From</th><th>Destination</th></tr></thead><tbody>
+        {ins && edit.id && <div className="tsl-map"><h4>Received ({seen.length})</h4><div className="scrollbox" data-testid="tsl-seen-box"><table className="tokens" data-testid="tsl-seen"><thead><tr><th>Address</th><th>Tally</th><th>Text</th><th>From</th><th>Destination</th></tr></thead><tbody>
           {seen.length ? seen.map((r) => <tr key={r.addr}><td className="mono">{r.addr}</td><td>{r.pgm && <i className="tl pgm" />}{r.pvw && <i className="tl pvw" />}</td><td>{r.text}</td><td className="mono">{r.from}</td>
-            <td>{r.vdest != null ? vdName(state, r.vdest) : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={5} className="muted">Nothing received.</td></tr>}</tbody></table></div>}
+            <td>{r.vdest != null ? vdName(state, r.vdest) : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={5} className="muted">Nothing received.</td></tr>}</tbody></table></div></div>}
       </div>
-      <p><button className="primary" data-testid="tsl-save" onClick={save}>Save</button> <button onClick={() => setEdit(null)}>Close</button></p>
+      <div className="tsl-actions" data-testid="tsl-actions"><button className="primary" data-testid="tsl-save" onClick={save}>Save</button> <button onClick={() => setEdit(null)}>Close</button> <span className="muted">{edit.id ? `Editing ${edit.name}` : "New device"}</span></div>
     </div>}
     <PacketLog setMsg={setMsg} />
   </div>;
@@ -638,9 +638,9 @@ function PacketLog({ setMsg }: any) {
       <button data-testid="tsl-mon-add" onClick={() => api("POST", "/api/tsl/monitors", { transport: mt, port: +mp }).then(f).catch(err)}>Listen</button>{" "}
       {log.monitors.map((m: any) => <button key={`${m.transport}${m.port}`} onClick={() => api("DELETE", `/api/tsl/monitors/${m.transport}/${m.port}`).then(f).catch(err)}>stop {m.transport.toUpperCase()} {m.port} ✕</button>)}
       {" "}<button data-testid="tsl-log-clear" onClick={() => api("DELETE", "/api/tsl/log").then(f).catch(err)}>Clear log</button></p>
-    <table className="tokens"><thead><tr><th>Time</th><th>On</th><th>From</th><th>Bytes</th><th>Protocol</th><th>Addresses</th><th>Device</th></tr></thead><tbody>
+    <div className="scrollbox" data-testid="tsl-log-box"><table className="tokens"><thead><tr><th>Time</th><th>On</th><th>From</th><th>Bytes</th><th>Protocol</th><th>Addresses</th><th>Device</th></tr></thead><tbody>
       {log.entries.length ? log.entries.slice(0, 100).map((e: any, i: number) => <tr key={i}><td className="mono">{new Date(e.ts).toLocaleTimeString()}</td><td className="mono">{e.listener}</td><td className="mono">{e.from}</td><td>{e.bytes}</td><td>{e.proto}</td><td className="mono">{e.addrs.join(", ")}</td><td>{e.matched.length ? e.matched.join(", ") : <span className="muted">unmatched</span>}</td></tr>)
-        : <tr><td colSpan={7} className="muted">Nothing received yet.</td></tr>}</tbody></table>
+        : <tr><td colSpan={7} className="muted">Nothing received yet.</td></tr>}</tbody></table></div>
   </div>;
 }
 function TallyPage({ state, setMsg }: any) {

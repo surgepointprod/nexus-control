@@ -111,6 +111,30 @@ try {
   await s.call("POST", "/api/tsl/devices", { name: "Dead MV", protocol: "5.0", transport: "tcp", direction: "out", host: "127.0.0.1", port: 1, outMap: [] });
   await page.waitForFunction(() => [...document.querySelectorAll("[data-testid=alert]")].some((a) => /Dead MV/.test(a.textContent ?? "")), null, { timeout: 5000 });
   ok("offline TSL device raises an alert");
+  // flood: many received addresses + log lines must not trap Save off-screen (laptop viewports)
+  const flood = () => sw.send(Array.from({ length: 120 }, (_, i) => ({ addr: i + 1, pgm: i % 3 === 0, pvw: i % 3 === 1 })));
+  await page.click("[data-testid=tab-tsl]"); await page.click("[data-testid=tsl-edit-Carbonite]");
+  for (let i = 0; i < 4; i++) await flood();
+  await page.waitForFunction(() => (document.querySelectorAll("[data-testid=tsl-seen] tbody tr").length >= 100), null, { timeout: 5000 });
+  for (const vp of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }]) {
+    await page.setViewportSize(vp); await page.waitForTimeout(200);
+    const save = page.locator("[data-testid=tsl-save]");
+    await page.evaluate(() => document.querySelector("[data-testid=tsl-editor]")!.scrollIntoView({ block: "start" }));
+    const inView = async () => { const b = await save.boundingBox(); return !!b && b.y >= 0 && b.y + b.height <= vp.height; };
+    if (!await inView()) throw new Error(`Save not visible at ${vp.width}x${vp.height}`);
+    const pg = page.locator("[data-testid=tsl-page]");
+    const sh = await pg.evaluate((el) => el.scrollHeight - el.clientHeight); if (sh <= 0) throw new Error("TSL page does not scroll");
+    for (const id of ["tsl-seen-box", "tsl-log-box"]) { const h = await page.locator(`[data-testid=${id}]`).evaluate((el) => [el.clientHeight, el.scrollHeight]); if (h[0] > 330 || h[1] <= h[0]) throw new Error(`${id} not capped with its own scroll: ${h}`); }
+    await pg.evaluate((el) => { el.scrollTop = el.scrollHeight; }); const bottom = await pg.evaluate((el) => el.scrollTop);
+    await flood(); await flood(); await page.waitForTimeout(1500); // live re-renders
+    const after = await pg.evaluate((el) => el.scrollTop); if (Math.abs(after - bottom) > 40) throw new Error(`scroll jumped ${bottom} → ${after}`);
+    await page.evaluate(() => document.querySelector("[data-testid=tsl-editor]")!.scrollIntoView({ block: "center" }));
+    if (!await inView()) throw new Error(`Save not visible mid-page at ${vp.width}x${vp.height}`);
+    await save.click({ trial: false, timeout: 3000 });
+    await page.waitForFunction(() => /saved Carbonite/.test(document.body.textContent ?? ""), null, { timeout: 4000 });
+  }
+  await page.setViewportSize({ width: 1800, height: 1100 });
+  ok("120 received addresses + flooding log: Save stays visible/clickable, page scrolls, tables capped, no scroll jumps (1440x900, 1280x720)");
   sw.close();
   await page.screenshot({ path: "/tmp/tsl-page.png" });
   await page.click("[data-testid=tab-tsl]"); await page.click("[data-testid=tsl-edit-Carbonite]"); await page.waitForTimeout(1200); await page.screenshot({ path: "/tmp/tsl-config.png" });

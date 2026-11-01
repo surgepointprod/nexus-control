@@ -96,3 +96,9 @@ table.tokens .muted { opacity: .6; }
 .tsl-map input[type=number]{width:90px}.tokens tr.on td{background:#1f2a3d}
 .tally .force button{min-width:44px;margin-right:2px}.tally .force button.on.f-pgm{background:#b3261e;color:#fff}.tally .force button.on.f-pvw{background:#1e8a35;color:#fff}.tally .force button.on.f-off{background:#555;color:#fff}
 .tally .k{font-size:10px;padding:0 4px;border-radius:3px;background:#2a2e35}
+
+/* TSL / tally pages scroll inside the fixed-height app shell */
+.tsl-page,.tally-page{height:100%;overflow:auto;box-sizing:border-box}
+.scrollbox{max-height:320px;overflow:auto;overflow-anchor:none;border:1px solid #2a2e35}
+.scrollbox thead th{position:sticky;top:0;background:#1a1d22;z-index:1}
+.tsl-actions{position:sticky;bottom:0;z-index:5;background:#15171b;border-top:1px solid #2a2e35;padding:8px 0;margin-top:8px}
