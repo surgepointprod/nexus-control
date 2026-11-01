@@ -16,7 +16,8 @@
     "e2e:scroll": "npm run build:web && tsx scripts/e2e-scroll.ts",
     "e2e:ui": "npm run build:web && tsx scripts/e2e-ui.ts",
     "e2e:tsl": "npm run build:web && tsx scripts/e2e-tsl.ts",
-    "tsl:sim": "tsx scripts/tsl-sim.ts"
+    "tsl:sim": "tsx scripts/tsl-sim.ts",
+    "update": "git checkout -- package-lock.json && git pull --ff-only && npm ci && npm start"
   },
   "keywords": [],
   "author": "",

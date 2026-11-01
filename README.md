@@ -8,10 +8,18 @@ SW-P-08 TCP driver, Ultrix simulator, routing engine (sources, virtuals, buses, 
 ## Run it
 
 ```bash
-npm install
+npm ci                               # installs exactly what package-lock.json says, never rewrites it
 npx playwright install chromium      # only needed for the screenshot script
 npm start                            # builds the UI and starts the server (:8787)
 ```
+
+### Updating
+
+```bash
+npm run update     # = git checkout -- package-lock.json && git pull --ff-only && npm ci && npm start
+```
+
+Use `npm ci`, not `npm install`, after pulling. `npm install` can rewrite `package-lock.json` (different npm versions write slightly different lockfiles), and then `git pull` refuses to run. If that already happened: `git checkout -- package-lock.json`, then `git pull`. After updating, hard-refresh the browser (Cmd+Shift+R) and check the version in the sidebar footer.
 
 Open http://127.0.0.1:8787, then go to **Configuration → Router connection** and enter the Ultrix IP (see below). Sign in as **admin / surge**. Set `SURGE_PASSWORD` on first start to choose a different password; it is stored scrypt-hashed in `data/surge.db`.
 
