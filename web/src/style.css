@@ -98,7 +98,13 @@ table.tokens .muted { opacity: .6; }
 .tally .k{font-size:10px;padding:0 4px;border-radius:3px;background:#2a2e35}
 
 /* TSL / tally pages scroll inside the fixed-height app shell */
-.tsl-page,.tally-page{height:100%;overflow:auto;box-sizing:border-box}
-.scrollbox{max-height:320px;overflow:auto;overflow-anchor:none;border:1px solid #2a2e35}
-.scrollbox thead th{position:sticky;top:0;background:#1a1d22;z-index:1}
-.tsl-actions{position:sticky;bottom:0;z-index:5;background:#15171b;border-top:1px solid #2a2e35;padding:8px 0;margin-top:8px}
+.tsl-tablewrap{border:1px solid #2a2e35;overflow-x:auto}
+.tsl-actions{padding:0 0 8px;margin-bottom:8px;border-bottom:1px solid #2a2e35}
+
+/* single scroll container for page-style tabs; every flex ancestor has min-height:0 (Safari/WebKit needs it) */
+.app{height:100vh;height:100dvh}
+.content{min-height:0;height:100%;overflow:hidden}
+main{flex:1 1 0;min-height:0;overflow:hidden}
+.grid{min-height:0}
+.page-scroll{flex:1 1 0;min-width:0;min-height:0;overflow-y:auto;overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.credit .ver{opacity:.6;margin-top:2px}.credit .stale{color:#f5a623;opacity:1}

@@ -211,8 +211,11 @@ export async function buildApp(cfg: AppConfig) {
     app.setNotFoundHandler((req, reply) => (req.url.startsWith("/api/") ? reply.code(404).send({ error: "not found" })
       : reply.code(503).type("text/html").send(`<h2>Nexus Control: web UI not built</h2><p>No <code>${path.resolve(cfg.webDist!)}/index.html</code>. Run <code>npm start</code> (or <code>npm run build:web</code>) inside the surge-router folder.</p>`)));
   } else if (cfg.webDist) {
+    // index.html must never be cached (assets are content-hashed, so they can be)
     await app.register(fstatic, { root: path.resolve(cfg.webDist) });
-    app.setNotFoundHandler((req, reply) => (req.url.startsWith("/api/") ? reply.code(404).send({ error: "not found" }) : reply.sendFile("index.html")));
+    app.addHook("onSend", async (_req, reply, payload) => { if (String(reply.getHeader("content-type") ?? "").startsWith("text/html")) reply.header("cache-control", "no-cache, no-store, must-revalidate"); return payload; });
+    app.setNotFoundHandler((req, reply) => (req.url.startsWith("/api/") ? reply.code(404).send({ error: "not found" })
+      : reply.header("Cache-Control", "no-cache, no-store, must-revalidate").sendFile("index.html")));
   }
 
   // WebSocket: /ws?token=... ; server pushes {type:'snapshot'} then {type:'event'} messages; snapshots re-sent (throttled) after changes.

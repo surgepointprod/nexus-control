@@ -1,6 +1,6 @@
 {
   "name": "nexus-control",
-  "version": "0.10.3",
+  "version": "0.10.4",
   "description": "",
   "main": "index.js",
   "scripts": {
@@ -13,6 +13,7 @@
     "typecheck": "tsc && tsc -p web",
     "e2e": "tsx scripts/e2e.ts",
     "screenshot": "tsx scripts/screenshot.ts",
+    "e2e:scroll": "npm run build:web && tsx scripts/e2e-scroll.ts",
     "e2e:ui": "npm run build:web && tsx scripts/e2e-ui.ts",
     "e2e:tsl": "npm run build:web && tsx scripts/e2e-tsl.ts",
     "tsl:sim": "tsx scripts/tsl-sim.ts"

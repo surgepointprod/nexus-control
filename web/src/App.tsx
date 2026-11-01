@@ -1,3 +1,4 @@
+declare const __APP_VERSION__: string;
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { api, token, setToken } from "./api";
 import { SpreadGrid, CellView, GridCol, ck } from "./SpreadGrid";
@@ -70,6 +71,8 @@ function useFlash() {
 type Tab = "grid" | "tally" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn" | "tsl" | "tokens";
 
 function Main() {
+  const [srvVer, setSrvVer] = useState("");
+  useEffect(() => { fetch("/api/version").then(r => r.json()).then(j => setSrvVer(j.version || "")).catch(() => {}); }, []);
   const { state, alerts, setAlerts, conn } = useLiveState();
   const [tab, setTab] = useState<Tab>("grid");
   const [noticeOff, setNoticeOff] = useState(false);
@@ -159,7 +162,7 @@ function Main() {
         </div>
       </div>
       <div className="nav-bottom"><Side state={state} alerts={alerts} clear={() => setAlerts([])} /></div>
-      <footer className="credit" data-testid="footer-credit">Nexus Control by <a href="https://www.surgepointproductions.com" target="_blank" rel="noopener">Surge Point Productions</a></footer>
+      <footer className="credit" data-testid="footer-credit">Nexus Control by <a href="https://www.surgepointproductions.com" target="_blank" rel="noopener">Surge Point Productions</a><div className="ver" data-testid="app-version">v{__APP_VERSION__}{srvVer && srvVer !== __APP_VERSION__ ? <span className="stale" data-testid="stale-bundle"> · server v{srvVer}: stale UI, hard-refresh (Cmd+Shift+R) or run npm start</span> : null}</div></footer>
     </nav>
     <section className="content">
       <div className="bar">
@@ -173,7 +176,7 @@ function Main() {
       </div>
       <main>
       {state.notices?.length > 0 && !noticeOff && <div className="notice" data-testid="migration-notice"><b>Database migrated to one Ultrix ID per source/destination:</b><ul>{state.notices.map((n: string, i: number) => <li key={i}>{n}</li>)}</ul><button onClick={() => setNoticeOff(true)}>Dismiss</button></div>}
-      <div className="grid">{tab === "grid"
+      <div className={["size", "conn", "tokens", "tsl", "tally"].includes(tab) ? "page-scroll" : "grid"} data-testid="content-scroll">{tab === "grid"
         ? (state.vdests.length ? <RoutingGrid state={state} destQ={destQ} onEntries={onEntries} errors={errors} presets={presetView} />
           : <div className="cfg-note" style={{ padding: 20 }}>No destinations yet. Build them under <b>Configuration → Destinations</b> (or import a CSV / generate 1:1).</div>)
         : tab === "size" ? <SizePage state={state} setMsg={setMsg} />
@@ -591,6 +594,7 @@ function TslPage({ state, setMsg }: any) {
         : <tr><td colSpan={7} className="muted">No TSL devices.</td></tr>}</tbody></table>
     <p><button className="primary" data-testid="tsl-add" onClick={() => setEdit(blankDev())}>Add device</button></p>
     {edit && <div className="tsl-edit" data-testid="tsl-editor">
+      <div className="tsl-actions" data-testid="tsl-actions"><button className="primary" data-testid="tsl-save" onClick={save}>Save</button> <button onClick={() => setEdit(null)}>Close</button> <span className="muted">{edit.id ? `Editing ${edit.name}` : "New device"}</span></div>
       <div className="cfg-size">
         <label>Name<input data-testid="tsl-name" value={edit.name} onChange={(e) => F("name", e.target.value)} /></label>
         <label>Protocol<select data-testid="tsl-protocol" value={edit.protocol} onChange={(e) => F("protocol", e.target.value)}><option value="5.0">TSL 5.0</option><option value="3.1">TSL 3.1</option></select></label>
@@ -616,11 +620,10 @@ function TslPage({ state, setMsg }: any) {
       <div className="tsl-maps">
         {ins && <MapEditor label="Tally in: address → destination" rows={edit.inMap} onChange={(r: any) => F("inMap", r)} state={state} testId="tsl-inmap" />}
         {outs && !(edit.direction === "both" && edit.outUsesInMap) && <MapEditor label="UMD out: address → destination" rows={edit.outMap} onChange={(r: any) => F("outMap", r)} state={state} testId="tsl-outmap" />}
-        {ins && edit.id && <div className="tsl-map"><h4>Received ({seen.length})</h4><div className="scrollbox" data-testid="tsl-seen-box"><table className="tokens" data-testid="tsl-seen"><thead><tr><th>Address</th><th>Tally</th><th>Text</th><th>From</th><th>Destination</th></tr></thead><tbody>
+        {ins && edit.id && <div className="tsl-map"><h4>Received ({seen.length})</h4><div className="tsl-tablewrap" data-testid="tsl-seen-box"><table className="tokens" data-testid="tsl-seen"><thead><tr><th>Address</th><th>Tally</th><th>Text</th><th>From</th><th>Destination</th></tr></thead><tbody>
           {seen.length ? seen.map((r) => <tr key={r.addr}><td className="mono">{r.addr}</td><td>{r.pgm && <i className="tl pgm" />}{r.pvw && <i className="tl pvw" />}</td><td>{r.text}</td><td className="mono">{r.from}</td>
             <td>{r.vdest != null ? vdName(state, r.vdest) : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={5} className="muted">Nothing received.</td></tr>}</tbody></table></div></div>}
       </div>
-      <div className="tsl-actions" data-testid="tsl-actions"><button className="primary" data-testid="tsl-save" onClick={save}>Save</button> <button onClick={() => setEdit(null)}>Close</button> <span className="muted">{edit.id ? `Editing ${edit.name}` : "New device"}</span></div>
     </div>}
     <PacketLog setMsg={setMsg} />
   </div>;
@@ -638,7 +641,7 @@ function PacketLog({ setMsg }: any) {
       <button data-testid="tsl-mon-add" onClick={() => api("POST", "/api/tsl/monitors", { transport: mt, port: +mp }).then(f).catch(err)}>Listen</button>{" "}
       {log.monitors.map((m: any) => <button key={`${m.transport}${m.port}`} onClick={() => api("DELETE", `/api/tsl/monitors/${m.transport}/${m.port}`).then(f).catch(err)}>stop {m.transport.toUpperCase()} {m.port} ✕</button>)}
       {" "}<button data-testid="tsl-log-clear" onClick={() => api("DELETE", "/api/tsl/log").then(f).catch(err)}>Clear log</button></p>
-    <div className="scrollbox" data-testid="tsl-log-box"><table className="tokens"><thead><tr><th>Time</th><th>On</th><th>From</th><th>Bytes</th><th>Protocol</th><th>Addresses</th><th>Device</th></tr></thead><tbody>
+    <div className="tsl-tablewrap" data-testid="tsl-log-box"><table className="tokens"><thead><tr><th>Time</th><th>On</th><th>From</th><th>Bytes</th><th>Protocol</th><th>Addresses</th><th>Device</th></tr></thead><tbody>
       {log.entries.length ? log.entries.slice(0, 100).map((e: any, i: number) => <tr key={i}><td className="mono">{new Date(e.ts).toLocaleTimeString()}</td><td className="mono">{e.listener}</td><td className="mono">{e.from}</td><td>{e.bytes}</td><td>{e.proto}</td><td className="mono">{e.addrs.join(", ")}</td><td>{e.matched.length ? e.matched.join(", ") : <span className="muted">unmatched</span>}</td></tr>)
         : <tr><td colSpan={7} className="muted">Nothing received yet.</td></tr>}</tbody></table></div>
   </div>;
