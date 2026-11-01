@@ -9,6 +9,7 @@ export interface Umd31 { address: number; tally: [boolean, boolean, boolean, boo
 export const V31_LEN = 18;
 const ascii = (s: string, n: number) => {
   const b = Buffer.alloc(n, 0x20);
+  s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, ""); // é → e, so accented names stay readable in 7-bit ASCII
   for (let i = 0; i < Math.min(n, s.length); i++) { const c = s.charCodeAt(i); b[i] = c >= 0x20 && c <= 0x7e ? c : 0x3f; }
   return b;
 };

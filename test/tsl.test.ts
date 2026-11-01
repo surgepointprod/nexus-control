@@ -163,3 +163,77 @@ describe("TSL hub", () => {
     e.deleteVDest(d.id, "t"); hub.recompute(); expect(hub.devices.get(dev.id)!.outMap).toEqual([]);
   });
 });
+
+/** a picky TSL display: records every TCP chunk; in strict mode only accepts chunks that are exactly one 3.1 packet (like a display that mis-parses coalesced/split packets) */
+class PickyDisplay {
+  srv = net.createServer(); conns = new Set<net.Socket>(); chunks: Buffer[] = []; names = new Map<number, string>(); accepted = 0; dropNext = 0; connects = 0;
+  constructor(private strict = true, private proto: "3.1" | "5.0" = "3.1") {
+    this.srv.on("connection", (c) => { this.connects++; this.conns.add(c); const u = new Unwrap5(); c.on("data", (b: Buffer) => this.take(b, u)); c.on("close", () => this.conns.delete(c)); c.on("error", () => {}); });
+  }
+  take(b: Buffer, u: Unwrap5) {
+    this.chunks.push(Buffer.from(b));
+    if (this.dropNext > 0) { this.dropNext--; return; }
+    if (this.proto === "3.1") { if (this.strict && b.length !== 18) return; for (const m of decode31All(b).msgs) { this.accepted++; this.names.set(m.address, m.text); } }
+    else { const pk = u.push(b); if (this.strict && pk.length !== 1) return; for (const p of pk) for (const m of decode5(p)!.msgs) { this.accepted++; this.names.set(m.index, m.text); } }
+  }
+  listen() { return new Promise<number>((r) => this.srv.listen(0, "127.0.0.1", () => r((this.srv.address() as net.AddressInfo).port))); }
+  kick() { for (const c of this.conns) c.destroy(); }
+  close() { this.kick(); return new Promise<void>((r) => this.srv.close(() => r())); }
+}
+import net from "node:net";
+
+describe("TSL names out robustness", () => {
+  const setup = (n: number) => { const pairs = Array.from({ length: n }, (_, i) => { const s = e.createVSource(`CAM ${i + 1}`, all(i)); const d = vd(`MV ${i + 1}`, i); e.takeV(d.id, s.id, undefined, "u"); return { s, d }; }); return pairs; };
+  it("3.1 TCP: one 18-byte packet per write, ASCII padded, accents stripped, every name lands on a strict display", async () => {
+    const disp = new PickyDisplay(true); const port = await disp.listen(); closers.push(() => disp.close());
+    const p = setup(30); e.setUmd(p[0].s.id, "Café Ünïcode ✓ and long");
+    const dev = hub.create({ name: "Carbonite", protocol: "3.1", transport: "udp", direction: "both", outTransport: "tcp", host: "127.0.0.1", port, listenPort: 0, inMap: p.map((x, i) => ({ addr: i, vdest: x.d.id })) }, "t");
+    await wait(() => disp.names.size === 30, 4000);
+    expect(disp.chunks.every((c) => c.length === 18)).toBe(true);
+    expect(disp.names.get(0)).toBe("Cafe Unicode ? a"); expect(disp.names.get(29)).toBe("CAM 30");
+    expect(disp.chunks.every((c) => !c.includes(0))).toBe(true);
+    const st = hub.outStatus(dev.id); expect(st.state).toBe("connected"); expect(st.names.length).toBe(30); expect(st.bytes).toBeGreaterThanOrEqual(30 * 18);
+  });
+  it("reconnects after the display drops the connection and resends every name; renames during the outage arrive", async () => {
+    const disp = new PickyDisplay(true); const port = await disp.listen(); closers.push(() => disp.close());
+    const p = setup(10);
+    const dev = hub.create({ name: "MV", protocol: "3.1", direction: "out", outTransport: "tcp", transport: "tcp", host: "127.0.0.1", port, outMap: p.map((x, i) => ({ addr: i + 1, vdest: x.d.id })) }, "t");
+    await wait(() => disp.names.size === 10);
+    disp.kick(); e.setUmd(p[3].s.id, "Renamed");
+    await wait(() => disp.names.get(4) === "Renamed" && disp.connects === 2, 5000);
+    expect(hub.outStatus(dev.id).reconnects).toBe(1);
+  });
+  it("periodic refresh heals packets the display missed; Resend all names sends everything now", async () => {
+    const disp = new PickyDisplay(true); const port = await disp.listen(); closers.push(() => disp.close());
+    const p = setup(5);
+    const dev = hub.create({ name: "MV", protocol: "3.1", direction: "out", outTransport: "tcp", transport: "tcp", host: "127.0.0.1", port, refreshS: 1, outMap: p.map((x, i) => ({ addr: i + 1, vdest: x.d.id })) }, "t");
+    await wait(() => disp.names.size === 5);
+    disp.dropNext = 1; e.setUmd(p[2].s.id, "Lost once"); // display ignores the change
+    await new Promise((r) => setTimeout(r, 100)); expect(disp.names.get(3)).toBe("CAM 3");
+    await wait(() => disp.names.get(3) === "Lost once", 2500);
+    const before = disp.accepted; hub.resend(dev.id); await wait(() => disp.accepted >= before + 5);
+  });
+  it("names coming back from the Carbonite in its tally packets are ignored (no echo / no rename)", async () => {
+    const disp = new PickyDisplay(true); const port = await disp.listen(); closers.push(() => disp.close());
+    const p = setup(3);
+    const dev = hub.create({ name: "Carb", protocol: "3.1", transport: "udp", direction: "both", outTransport: "tcp", host: "127.0.0.1", port, listenPort: 0, refreshS: 60, inMap: p.map((x, i) => ({ addr: i, vdest: x.d.id })) }, "t");
+    await wait(() => disp.names.size === 3);
+    const lp = hub.boundPort(dev.id)!; const sw = new TslSwitcherSim({ protocol: "3.1", transport: "udp", port: lp, pgmBit: 2, pvwBit: 1 }); await sw.open(); closers.push(() => sw.close());
+    const n0 = disp.accepted;
+    for (let i = 0; i < 5; i++) { await sw.send([{ addr: 0, pgm: false, pvw: false, text: "ECHO" } as any]); await new Promise((r) => setTimeout(r, 30)); }
+    await new Promise((r) => setTimeout(r, 200));
+    expect(disp.names.get(0)).toBe("CAM 1"); expect(disp.accepted).toBe(n0);
+  });
+  it("5.0 TCP: DLE/STX-wrapped, one message per write, screen from settings", async () => {
+    const disp = new PickyDisplay(true, "5.0"); const port = await disp.listen(); closers.push(() => disp.close());
+    const p = setup(8);
+    hub.create({ name: "MV5", protocol: "5.0", direction: "out", outTransport: "tcp", transport: "tcp", host: "127.0.0.1", port, outMap: p.map((x, i) => ({ addr: i, vdest: x.d.id })) }, "t");
+    await wait(() => disp.names.size === 8); expect(disp.chunks.every((c) => c[0] === 0xfe && c[1] === 0x02)).toBe(true);
+  });
+  it("UDP names out: one datagram per name", async () => {
+    const disp = new TslDisplaySim({ protocol: "3.1", transport: "udp", port: 0 }); const port = await disp.listen(); closers.push(() => disp.close());
+    const p = setup(6);
+    const dev = hub.create({ name: "MVu", protocol: "3.1", transport: "udp", direction: "out", host: "127.0.0.1", port, txGapMs: 2, outMap: p.map((x, i) => ({ addr: i, vdest: x.d.id })) }, "t");
+    await wait(() => disp.state.size === 6); expect(hub.outStatus(dev.id).packets).toBeGreaterThanOrEqual(6); expect(disp.state.get(5)!.text).toBe("CAM 6");
+  });
+});

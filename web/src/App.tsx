@@ -535,7 +535,7 @@ function Side({ state, alerts, clear }: any) {
 }
 
 const TSL_PORTS: Record<string, Record<string, number>> = { "3.1": { udp: 4490, tcp: 5727 }, "5.0": { udp: 4492, tcp: 5729 } };
-const blankDev = () => ({ name: "", enabled: true, protocol: "5.0", transport: "udp", direction: "in", host: "", port: 4492, listenPort: 4492, screen: 0, brightness: 3, pgmBit: 1, pvwBit: 2, timeoutS: 0, refreshS: 5, inMap: [] as any[], outMap: [] as any[], outTransport: "udp", sendTally: true, outUsesInMap: true, inFrom: "" });
+const blankDev = () => ({ name: "", enabled: true, protocol: "5.0", transport: "udp", direction: "in", host: "", port: 4492, listenPort: 4492, screen: 0, brightness: 3, pgmBit: 1, pvwBit: 2, timeoutS: 0, refreshS: 3, txGapMs: 5, inMap: [] as any[], outMap: [] as any[], outTransport: "udp", sendTally: true, outUsesInMap: true, inFrom: "" });
 const CARBONITE_RX: Record<string, number> = { "3.1": 5727, "5.0": 5728 }; // Carbonite accepts TSL names on TCP 5727 (3.1) / 5728 (5)
 const ago = (t: number | null) => (t ? `${Math.max(0, Math.round((Date.now() - t) / 1000))} s ago` : "never");
 function tslPill(s: any) {
@@ -615,6 +615,7 @@ function TslPage({ state, setMsg }: any) {
         {outs && edit.protocol === "5.0" && <label>Screen<input type="number" data-testid="tsl-screen" value={edit.screen} onChange={(e) => F("screen", +e.target.value)} /></label>}
         {outs && <label>Brightness<select value={edit.brightness} onChange={(e) => F("brightness", +e.target.value)}>{[0, 1, 2, 3].map((n) => <option key={n}>{n}</option>)}</select></label>}
         {outs && <label>Refresh (s)<input type="number" min={1} value={edit.refreshS} onChange={(e) => F("refreshS", +e.target.value)} /></label>}
+        {outs && <label title="Pause between TSL packets. Each name is its own packet/write; raise to 10–20 ms if a display drops names.">Packet gap (ms)<input type="number" min={0} max={500} data-testid="tsl-txgap" value={edit.txGapMs ?? 5} onChange={(e) => F("txGapMs", +e.target.value)} /></label>}
         {ins && <label>Offline after (s, 0 = never)<input type="number" min={0} data-testid="tsl-timeout" value={edit.timeoutS} onChange={(e) => F("timeoutS", +e.target.value)} /></label>}
       </div>
       <div className="tsl-maps">
@@ -624,9 +625,21 @@ function TslPage({ state, setMsg }: any) {
           {seen.length ? seen.map((r) => <tr key={r.addr}><td className="mono">{r.addr}</td><td>{r.pgm && <i className="tl pgm" />}{r.pvw && <i className="tl pvw" />}</td><td>{r.text}</td><td className="mono">{r.from}</td>
             <td>{r.vdest != null ? vdName(state, r.vdest) : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={5} className="muted">Nothing received.</td></tr>}</tbody></table></div></div>}
       </div>
+      {outs && edit.id && <OutDiag id={edit.id} setMsg={setMsg} />}
     </div>}
     <PacketLog setMsg={setMsg} />
   </div>;
+}
+function OutDiag({ id, setMsg }: any) {
+  const [o, setO] = useState<any>(null);
+  useEffect(() => { let on = true; const f = () => api("GET", `/api/tsl/devices/${id}/out`).then((x) => on && setO(x)).catch(() => {}); f(); const t = setInterval(f, 1000); return () => { on = false; clearInterval(t); }; }, [id]);
+  if (!o) return null;
+  return <div className="tsl-map" data-testid="tsl-out-diag"><h4>Names out: {o.transport.toUpperCase()} {o.target} · <span data-testid="tsl-out-state">{o.state}</span>
+    <button style={{ marginLeft: 8 }} data-testid="tsl-resend" onClick={async () => { try { setO(await api("POST", `/api/tsl/devices/${id}/resend`)); setMsg("all names resent"); } catch (x: any) { setMsg(x.message); } }}>Resend all names</button></h4>
+    <div className="muted">{o.packets} packets · {o.bytes} bytes · {o.reconnects} reconnects · {o.errors} errors · refresh every {o.refreshS} s · gap {o.txGapMs} ms{o.connectedAt ? ` · connected ${ago(o.connectedAt)}` : ""}{o.lastError ? ` · last error: ${o.lastError} (${ago(o.lastErrorAt)})` : ""}</div>
+    <div className="tsl-tablewrap"><table className="tokens" data-testid="tsl-out-names"><thead><tr><th>Address</th><th>Name sent</th><th>Tally</th><th>Last sent</th></tr></thead><tbody>
+      {o.names.length ? o.names.map((n: any) => <tr key={n.addr}><td className="mono">{n.addr}</td><td className="mono">{JSON.stringify(n.text)}</td><td>{n.tally ?? ""}</td><td>{ago(n.ts)}</td></tr>) : <tr><td colSpan={4} className="muted">Nothing sent yet.</td></tr>}
+    </tbody></table></div></div>;
 }
 function PacketLog({ setMsg }: any) {
   const [log, setLog] = useState<any>({ entries: [], monitors: [], listening: [] }); const [mt, setMt] = useState("udp"); const [mp, setMp] = useState("");

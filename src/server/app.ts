@@ -110,6 +110,8 @@ export async function buildApp(cfg: AppConfig) {
   app.put("/api/tsl/devices/:id", async (req) => tsl.update(id(req), req.body ?? {}, user(req)));
   app.delete("/api/tsl/devices/:id", async (req) => { tsl.remove(id(req), user(req)); return { ok: true }; });
   app.get("/api/tsl/devices/:id/seen", async (req) => tsl.seen(id(req)));
+  app.get("/api/tsl/devices/:id/out", async (req) => tsl.outStatus(id(req)));
+  app.post("/api/tsl/devices/:id/resend", async (req) => tsl.resend(id(req)));
   app.get("/api/tsl/log", async () => tsl.log());
   app.delete("/api/tsl/log", async () => { tsl.clearLog(); return { ok: true }; });
   app.post("/api/tsl/monitors", async (req) => { const b = (req.body ?? {}) as any; return tsl.addMonitor(b.transport === "tcp" ? "tcp" : "udp", Number(b.port)); });

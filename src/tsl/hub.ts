@@ -35,7 +35,10 @@ export interface TslDevice {
   outUsesInMap: boolean;
   /** IN: accept tally only from this source IP (blank = any). Separate from host, because a Carbonite sends from its FRAME IP, which may not be the address names go to. */
   inFrom: string;
+  /** OUT: gap between packets in ms; every packet is its own write/datagram (Carbonite mis-parses coalesced 3.1 packets) */
+  txGapMs: number;
 }
+export interface SentName { addr: number; text: string; tally: string | null; ts: number }
 export interface RxLogEntry { ts: number; listener: string; from: string; bytes: number; proto: string; addrs: number[]; matched: string[] }
 export type TallyState = "pgm" | "pvw" | "both";
 export type Override = TallyState | "off";
@@ -44,6 +47,8 @@ interface DevRt {
   rx: Map<number, Rx>; rxPackets: number; lastRx: number | null; rxOnline: boolean; rxError: string | null;
   tcp?: net.Socket; tcpUp: boolean; txPackets: number; lastTx: number | null; txError: string | null; retry?: NodeJS.Timeout; refresh?: NodeJS.Timeout;
   sent: Map<number, string>; backoff: number;
+  q: Map<number, { pkt: Buffer; text: string; tally: string | null }>; pumpT?: NodeJS.Timeout; pumping: boolean;
+  bytesTx: number; reconnects: number; errors: number; lastErrorAt: number | null; connectedAt: number | null; names: Map<number, SentName>;
 }
 
 export const ULTRIX_PORTS = { "3.1": { udp: 4490, tcp: 5727 }, "5.0": { udp: 4492, tcp: 5729 } } as const;
@@ -77,14 +82,14 @@ export class TslHub {
   }
   async stop() {
     this.stopped = true; clearInterval(this.tick); clearTimeout(this.timer);
-    for (const r of this.rt.values()) { clearTimeout(r.retry); clearInterval(r.refresh); r.tcp?.destroy(); }
+    for (const r of this.rt.values()) { clearTimeout(r.retry); clearInterval(r.refresh); clearTimeout(r.pumpT); r.tcp?.destroy(); }
     for (const l of this.listeners.values()) await this.closeListener(l);
     for (const m of this.monitors.values()) await this.closeListener(m); this.monitors.clear();
     this.listeners.clear(); this.udpOut?.close(); this.udpOut = undefined;
   }
 
   // ---------- config ----------
-  private newRt(): DevRt { return { rx: new Map(), rxPackets: 0, lastRx: null, rxOnline: false, rxError: null, tcpUp: false, txPackets: 0, lastTx: null, txError: null, sent: new Map(), backoff: 1000 }; }
+  private newRt(): DevRt { return { rx: new Map(), rxPackets: 0, lastRx: null, rxOnline: false, rxError: null, tcpUp: false, txPackets: 0, lastTx: null, txError: null, sent: new Map(), backoff: 1000, q: new Map(), pumping: false, bytesTx: 0, reconnects: 0, errors: 0, lastErrorAt: null, connectedAt: null, names: new Map() }; }
   normalise(b: any, cur?: TslDevice): TslDevice {
     const pick = <T,>(k: string, def: T): T => (b[k] === undefined ? (cur as any)?.[k] ?? def : b[k]);
     const protocol: Protocol = pick<string>("protocol", "5.0") === "3.1" ? "3.1" : "5.0";
@@ -114,7 +119,7 @@ export class TslHub {
       port: int("port", defPort, 1, 65535, "port"), listenPort: int("listenPort", defPort, 0, 65535, "listen port"),
       screen: int("screen", 0, 0, 65534, "screen"), brightness: int("brightness", 3, 0, 3, "brightness"),
       pgmBit: int("pgmBit", 1, 1, 4, "program bit"), pvwBit: int("pvwBit", 2, 1, 4, "preview bit"),
-      timeoutS: int("timeoutS", 0, 0, 3600, "offline timeout"), refreshS: int("refreshS", 5, 1, 3600, "refresh"),
+      timeoutS: int("timeoutS", 0, 0, 3600, "offline timeout"), refreshS: int("refreshS", 3, 1, 3600, "refresh"), txGapMs: int("txGapMs", 5, 0, 500, "inter-packet delay"),
       inMap: mapOf("inMap"), outMap: mapOf("outMap"),
       outTransport: pick<string>("outTransport", transport) === "tcp" ? "tcp" : "udp",
       sendTally: !!pick("sendTally", direction !== "both"),
@@ -134,15 +139,15 @@ export class TslHub {
     const d = this.normalise(b, cur);
     if ([...this.devices.values()].some((x) => x.id !== id && x.name.toLowerCase() === d.name.toLowerCase())) throw new Error(`name "${d.name}" exists`);
     const rt = this.rt.get(id);
-    const netChanged = ["host", "port", "listenPort", "protocol", "transport", "outTransport", "direction", "enabled"].some((k) => (cur as any)[k] !== (d as any)[k]);
+    const netChanged = ["host", "port", "listenPort", "protocol", "transport", "outTransport", "direction", "enabled", "refreshS"].some((k) => (cur as any)[k] !== (d as any)[k]);
     this.devices.set(id, d); this.save();
-    if (netChanged && rt) { clearTimeout(rt.retry); clearInterval(rt.refresh); rt.tcp?.destroy(); this.rt.set(id, this.newRt()); }
+    if (netChanged && rt) { clearTimeout(rt.retry); clearInterval(rt.refresh); clearTimeout(rt.pumpT); rt.tcp?.destroy(); this.rt.set(id, this.newRt()); }
     else if (rt) rt.sent.clear();
     this.engine.log(actor, "tsl.update", { id, name: d.name }); this.reapply(); return d;
   }
   remove(id: number, actor: string) {
     if (!this.devices.delete(id)) throw new Error("unknown TSL device");
-    const rt = this.rt.get(id); if (rt) { clearTimeout(rt.retry); clearInterval(rt.refresh); rt.tcp?.destroy(); } this.rt.delete(id);
+    const rt = this.rt.get(id); if (rt) { clearTimeout(rt.retry); clearInterval(rt.refresh); clearTimeout(rt.pumpT); rt.tcp?.destroy(); } this.rt.delete(id);
     this.save(); this.engine.log(actor, "tsl.delete", { id }); this.reapply();
   }
   /** a destination was deleted: drop it from the maps */
@@ -279,7 +284,7 @@ export class TslHub {
     }
   }
   private rxError(d: TslDevice, msg: string) { const rt = this.rt.get(d.id); if (rt && rt.rxError !== msg) { rt.rxError = msg; this.alert(d, "error", `TSL ${d.name}: ${msg}`); this.engine.emit("change", { type: "tsl" }); } }
-  private txError(d: TslDevice, msg: string) { const rt = this.rt.get(d.id); if (rt && rt.txError !== msg) { rt.txError = msg; this.alert(d, "error", `TSL ${d.name}: ${msg}`); this.engine.emit("change", { type: "tsl" }); } }
+  private txError(d: TslDevice, msg: string) { const rt = this.rt.get(d.id); if (rt) { rt.errors++; rt.lastErrorAt = Date.now(); } if (rt && rt.txError !== msg) { rt.txError = msg; this.alert(d, "error", `TSL ${d.name}: ${msg}`); this.engine.emit("change", { type: "tsl" }); } }
   /** one alert per device and message; the UI merges repeats into a ×n badge */
   private alert(d: TslDevice, severity: "warn" | "error", message: string) {
     this.engine.emit("change", { type: "alert", key: `tsl|${d.id}`, kind: "tsl", severity, dest: d.name, levels: [], levelNames: [], message });
@@ -290,13 +295,19 @@ export class TslHub {
     const rt = this.rt.get(d.id)!; rt.retry = undefined;
     if (this.stopped || !this.wantsOut(d) || this.devices.get(d.id) !== d) return;
     const s = net.connect({ host: d.host, port: d.port }); rt.tcp = s; s.setNoDelay(true);
-    s.on("connect", () => { rt.tcpUp = true; rt.backoff = 1000; rt.txError = null; rt.sent.clear(); this.engine.emit("change", { type: "tsl" }); this.sendDevice(d.id, true); });
+    s.setTimeout(5000, () => { if (!rt.tcpUp) s.destroy(new Error("connect timeout")); });
+    s.on("connect", () => {
+      s.setTimeout(0); s.setKeepAlive(true, 3000); // detects a half-open link (display rebooted / cable pulled) within seconds
+      if (rt.connectedAt !== null) rt.reconnects++;
+      rt.tcpUp = true; rt.connectedAt = Date.now(); rt.backoff = 1000; rt.txError = null; rt.sent.clear(); rt.q.clear();
+      this.engine.emit("change", { type: "tsl" }); this.sendDevice(d.id, true);
+    });
     s.on("data", () => {});
     s.on("error", (e) => this.txError(d, `TCP ${d.host}:${d.port} — ${e.message}`));
     s.on("close", () => {
-      const was = rt.tcpUp; rt.tcpUp = false; if (rt.tcp === s) rt.tcp = undefined;
+      const was = rt.tcpUp; rt.tcpUp = false; if (rt.tcp === s) rt.tcp = undefined; rt.q.clear(); rt.sent.clear();
       if (was) { this.txError(d, `TCP ${d.host}:${d.port} — connection closed`); }
-      if (!this.stopped && this.devices.get(d.id) === d && this.wantsOut(d)) { rt.retry = setTimeout(() => this.connect(d), rt.backoff); rt.retry.unref?.(); rt.backoff = Math.min(rt.backoff * 2, 10000); }
+      if (!this.stopped && this.devices.get(d.id) === d && this.wantsOut(d)) { rt.retry = setTimeout(() => this.connect(d), rt.backoff); rt.retry.unref?.(); rt.backoff = Math.min(rt.backoff * 2, 5000); }
     });
   }
 
@@ -346,20 +357,54 @@ export class TslHub {
     if (d.outTransport === "tcp" && !rt.tcpUp) return;
     const items = this.outMapOf(d).map((m) => ({ m, o: this.outFor(m.vdest, d.sendTally) })).filter(({ m, o }) => all || rt.sent.get(m.addr) !== `${o.text}|${o.tally}`);
     if (!items.length) return;
-    const pk: Buffer[] = [];
-    if (d.protocol === "3.1") {
-      for (const { m, o } of items) { const t: [boolean, boolean, boolean, boolean] = [false, false, false, false]; if (o.tally === "pgm" || o.tally === "both") t[d.pgmBit - 1] = true; if (o.tally === "pvw" || o.tally === "both") t[d.pvwBit - 1] = true; pk.push(encode31({ address: m.addr, tally: t, brightness: d.brightness, text: o.text })); }
-    } else {
-      const col = (t: TallyState | null): Colour => (t === "pgm" ? 1 : t === "pvw" ? 2 : t === "both" ? 3 : 0);
-      pk.push(...encode5(d.screen, items.map(({ m, o }) => ({ index: m.addr, text: o.text, brightness: d.brightness, tally: { rh: col(o.tally), text: col(o.tally), lh: col(o.tally) } }))));
+    const col = (t: TallyState | null): Colour => (t === "pgm" ? 1 : t === "pvw" ? 2 : t === "both" ? 3 : 0);
+    for (const { m, o } of items) {
+      let pkt: Buffer;
+      if (d.protocol === "3.1") {
+        const t: [boolean, boolean, boolean, boolean] = [false, false, false, false];
+        if (o.tally === "pgm" || o.tally === "both") t[d.pgmBit - 1] = true; if (o.tally === "pvw" || o.tally === "both") t[d.pvwBit - 1] = true;
+        pkt = encode31({ address: m.addr, tally: t, brightness: d.brightness, text: o.text });
+      } else {
+        pkt = encode5(d.screen, [{ index: m.addr, text: o.text, brightness: d.brightness, tally: { rh: col(o.tally), text: col(o.tally), lh: col(o.tally) } }])[0];
+        if (d.outTransport === "tcp") pkt = wrap5(pkt);
+      }
+      rt.sent.set(m.addr, `${o.text}|${o.tally}`);
+      rt.q.delete(m.addr); rt.q.set(m.addr, { pkt, text: o.text, tally: o.tally }); // latest wins, no duplicates queued
     }
-    for (const { m, o } of items) rt.sent.set(m.addr, `${o.text}|${o.tally}`);
-    const done = () => { rt.txPackets += pk.length; rt.lastTx = Date.now(); };
-    if (d.outTransport === "tcp") { const data = d.protocol === "5.0" ? Buffer.concat(pk.map(wrap5)) : Buffer.concat(pk); rt.tcp?.write(data); done(); return; }
-    this.udpOut ??= (() => { const s = dgram.createSocket("udp4"); s.on("error", () => {}); s.unref(); return s; })();
-    const data = d.protocol === "3.1" ? [Buffer.concat(pk)] : pk;
-    for (const b of data) this.udpOut.send(b, d.port, d.host, (e) => { if (e) { rt.sent.clear(); this.txError(d, `UDP ${d.host}:${d.port} — ${e.message}`); } else if (rt.txError) { rt.txError = null; this.engine.emit("change", { type: "tsl" }); } });
-    done();
+    this.pump(d.id);
+  }
+  /** one packet per write/datagram, paced by txGapMs */
+  private pump(id: number) {
+    const d = this.devices.get(id), rt = this.rt.get(id); if (!d || !rt || rt.pumping) return;
+    const next = () => {
+      rt.pumping = false; rt.pumpT = undefined;
+      if (this.stopped || this.devices.get(id) !== d || !rt.q.size) return;
+      if (d.outTransport === "tcp" && (!rt.tcpUp || !rt.tcp)) { rt.q.clear(); return; }
+      const [addr, e] = rt.q.entries().next().value!; rt.q.delete(addr);
+      const ok = () => { rt.txPackets++; rt.bytesTx += e.pkt.length; rt.lastTx = Date.now(); rt.names.set(addr, { addr, text: e.text, tally: e.tally, ts: rt.lastTx }); };
+      if (d.outTransport === "tcp") {
+        const s = rt.tcp!;
+        if (s.writableLength > 65536) { s.destroy(new Error("display not reading (send buffer full)")); return; }
+        s.write(e.pkt, (err) => { if (err) { rt.sent.clear(); this.txError(d, `TCP ${d.host}:${d.port} — write failed: ${err.message}`); s.destroy(); } });
+        ok();
+      } else {
+        this.udpOut ??= (() => { const u = dgram.createSocket("udp4"); u.on("error", () => {}); u.unref(); return u; })();
+        this.udpOut.send(e.pkt, d.port, d.host, (err) => { if (err) { rt.sent.clear(); this.txError(d, `UDP ${d.host}:${d.port} — ${err.message}`); } else if (rt.txError) { rt.txError = null; this.engine.emit("change", { type: "tsl" }); } });
+        ok();
+      }
+      if (rt.q.size) { rt.pumping = true; rt.pumpT = setTimeout(next, d.txGapMs); rt.pumpT.unref?.(); }
+    };
+    next();
+  }
+  /** forget what was sent and send every name again now */
+  resend(id: number) { const rt = this.rt.get(id); if (!rt || !this.devices.has(id)) throw new Error("unknown TSL device"); rt.sent.clear(); this.sendDevice(id, true); return this.outStatus(id); }
+  outStatus(id: number) {
+    const d = this.devices.get(id), rt = this.rt.get(id); if (!d || !rt) throw new Error("unknown TSL device");
+    return { transport: d.outTransport, protocol: d.protocol, target: `${d.host}:${d.port}`,
+      state: !this.wantsOut(d) ? "off" : d.outTransport === "udp" ? "udp" : rt.tcpUp ? "connected" : rt.retry ? "reconnecting" : "connecting",
+      connectedAt: rt.connectedAt, reconnects: rt.reconnects, packets: rt.txPackets, bytes: rt.bytesTx, queued: rt.q.size,
+      errors: rt.errors, lastError: rt.txError, lastErrorAt: rt.lastErrorAt, refreshS: d.refreshS, txGapMs: d.txGapMs,
+      names: [...rt.names.values()].sort((a, z) => a.addr - z.addr) };
   }
 
   // ---------- views ----------

@@ -261,6 +261,15 @@ For the Bitfocus Companion module ([companion-module-surgepoint-nexuscontrol](ht
 - Only one router connection; no redundant router or controller.
 - The driver emits `resynced` when the dump requests are ACKed. The last level's dump frames can arrive slightly after that.
 
+### UMD names not reliably updating on a multiviewer (v0.10.5)
+
+- Each name goes out as **its own packet**: one TCP write or one UDP datagram, spaced by *Packet gap (ms)* (default 5). Older versions sent every name in one write, and some displays (Carbonite) drop or mis-read packets that arrive coalesced.
+- Every name is resent every *Refresh (s)* (default 3 for new devices), and all of them are resent right after a TCP (re)connect, so a missed update fixes itself.
+- TCP uses keepalive (3 s), a 5 s connect timeout and a 1–5 s reconnect backoff. If the display stops reading, the connection is dropped and re-opened.
+- The device editor shows **Names out**: connection state, packets/bytes, reconnects, errors, and the last name sent per address with its time. It also has a **Resend all names** button. API: `GET /api/tsl/devices/:id/out`, `POST /api/tsl/devices/:id/resend`.
+- Names the Carbonite echoes back in its tally packets are ignored.
+- What to try: raise *Packet gap* to 10–20 ms. Set *Refresh* to 2–3 s. Switch *Out transport* between TCP (5727 for 3.1) and UDP (4490) to see which one your Carbonite version accepts. Check that the addresses in **Names out** match the addresses in **Received**.
+
 ## Troubleshooting: page stuck on "Connecting…" / 404
 
 - **Open http://localhost:8787 (or http://127.0.0.1:8787).** By default the server binds `HOST=localhost`, which covers IPv4 and IPv6 loopback (macOS resolves `localhost` to `::1`).
