@@ -636,6 +636,7 @@ function OutDiag({ id, setMsg }: any) {
   if (!o) return null;
   return <div className="tsl-map" data-testid="tsl-out-diag"><h4>Names out: {o.transport.toUpperCase()} {o.target} · <span data-testid="tsl-out-state">{o.state}</span>
     <button style={{ marginLeft: 8 }} data-testid="tsl-resend" onClick={async () => { try { setO(await api("POST", `/api/tsl/devices/${id}/resend`)); setMsg("all names resent"); } catch (x: any) { setMsg(x.message); } }}>Resend all names</button></h4>
+    <div data-testid="tsl-out-reason" style={{ fontWeight: 600, color: o.ok ? "#2e7d32" : "#c62828", margin: "4px 0" }}>{o.ok ? "✓ " : "⚠ "}{o.reason}</div>
     <div className="muted">{o.packets} packets · {o.bytes} bytes · {o.reconnects} reconnects · {o.errors} errors · refresh every {o.refreshS} s · gap {o.txGapMs} ms{o.connectedAt ? ` · connected ${ago(o.connectedAt)}` : ""}{o.lastError ? ` · last error: ${o.lastError} (${ago(o.lastErrorAt)})` : ""}</div>
     <div className="tsl-tablewrap"><table className="tokens" data-testid="tsl-out-names"><thead><tr><th>Address</th><th>Name sent</th><th>Tally</th><th>Last sent</th></tr></thead><tbody>
       {o.names.length ? o.names.map((n: any) => <tr key={n.addr}><td className="mono">{n.addr}</td><td className="mono">{JSON.stringify(n.text)}</td><td>{n.tally ?? ""}</td><td>{ago(n.ts)}</td></tr>) : <tr><td colSpan={4} className="muted">Nothing sent yet.</td></tr>}

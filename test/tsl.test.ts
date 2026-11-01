@@ -237,3 +237,39 @@ describe("TSL names out robustness", () => {
     await wait(() => disp.state.size === 6); expect(hub.outStatus(dev.id).packets).toBeGreaterThanOrEqual(6); expect(disp.state.get(5)!.text).toBe("CAM 6");
   });
 });
+
+describe("v0.10.4 saved config migration", () => {
+  it("a Both/TCP 3.1 device saved by v0.10.4 (no txGapMs) sends names on load and after restart", async () => {
+    const disp = new PickyDisplay(false); const port = await disp.listen(); closers.push(() => disp.close());
+    const p = Array.from({ length: 4 }, (_, i) => { const s = e.createVSource(`CAM ${i + 1}`, all(i)); const d = vd(`MV ${i + 1}`, i); e.takeV(d.id, s.id, undefined, "u"); return { s, d }; });
+    const old = { id: 7, name: "Carbonite", enabled: true, protocol: "3.1", transport: "udp", direction: "both", host: "127.0.0.1", port, listenPort: 0, screen: 0, brightness: 3, pgmBit: 2, pvwBit: 1, timeoutS: 0, refreshS: 5,
+      inMap: p.map((x, i) => ({ addr: i + 1, vdest: x.d.id })), outMap: [], outTransport: "tcp", sendTally: false, outUsesInMap: true, inFrom: "" };
+    await hub.stop();
+    store.run("INSERT OR REPLACE INTO setting VALUES ('tsl_devices', ?)", [JSON.stringify([old])]);
+    hub = new TslHub(e, store); hub.start();
+    await wait(() => disp.names.size === 4, 4000); expect(disp.names.get(1)).toBe("CAM 1");
+    await hub.stop(); disp.names.clear();
+    hub = new TslHub(e, store); hub.start();
+    await wait(() => disp.names.size === 4, 4000);
+    expect(hub.outStatus(7).state).toBe("connected");
+  });
+});
+
+describe("edits after load", () => {
+  it("editing gap/refresh/maps on a connected Both device keeps names flowing, also after the display drops", async () => {
+    const disp = new PickyDisplay(true); const port = await disp.listen(); closers.push(() => disp.close());
+    const p = Array.from({ length: 4 }, (_, i) => { const s = e.createVSource(`CAM ${i + 1}`, all(i)); const d = vd(`MV ${i + 1}`, i); e.takeV(d.id, s.id, undefined, "u"); return { s, d }; });
+    const dev = hub.create({ name: "Carbonite", protocol: "3.1", transport: "udp", direction: "both", outTransport: "tcp", host: "127.0.0.1", port, listenPort: 0, inMap: p.map((x, i) => ({ addr: i + 1, vdest: x.d.id })) }, "t");
+    await wait(() => disp.names.size === 4);
+    hub.update(dev.id, { ...hub.devices.get(dev.id), txGapMs: 15 }, "t");
+    hub.update(dev.id, { ...hub.devices.get(dev.id), refreshS: 2 }, "t");
+    hub.update(dev.id, { ...hub.devices.get(dev.id), txGapMs: 20 }, "t");
+    disp.names.clear(); e.setUmd(p[0].s.id, "After edit");
+    await wait(() => disp.names.get(1) === "After edit", 3000).catch(() => { throw new Error("after edit: " + JSON.stringify(hub.outStatus(dev.id)) + " conns " + disp.connects); });
+    disp.kick(); disp.names.clear();
+    await wait(() => disp.names.size === 4, 6000).catch(() => { throw new Error("after kick: " + JSON.stringify(hub.outStatus(dev.id))); });
+    expect(hub.outStatus(dev.id).ok).toBe(true);
+    hub.update(dev.id, { outMap: [], inMap: [] } as any, "t");
+    expect(hub.outStatus(dev.id).reason).toMatch(/No mapped addresses/);
+  }, 15000);
+});

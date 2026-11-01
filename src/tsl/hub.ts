@@ -139,10 +139,10 @@ export class TslHub {
     const d = this.normalise(b, cur);
     if ([...this.devices.values()].some((x) => x.id !== id && x.name.toLowerCase() === d.name.toLowerCase())) throw new Error(`name "${d.name}" exists`);
     const rt = this.rt.get(id);
-    const netChanged = ["host", "port", "listenPort", "protocol", "transport", "outTransport", "direction", "enabled", "refreshS"].some((k) => (cur as any)[k] !== (d as any)[k]);
+    const netChanged = ["host", "port", "listenPort", "protocol", "transport", "outTransport", "direction", "enabled"].some((k) => (cur as any)[k] !== (d as any)[k]);
     this.devices.set(id, d); this.save();
     if (netChanged && rt) { clearTimeout(rt.retry); clearInterval(rt.refresh); clearTimeout(rt.pumpT); rt.tcp?.destroy(); this.rt.set(id, this.newRt()); }
-    else if (rt) rt.sent.clear();
+    else if (rt) { rt.sent.clear(); if (cur.refreshS !== d.refreshS) { clearInterval(rt.refresh); rt.refresh = undefined; } }
     this.engine.log(actor, "tsl.update", { id, name: d.name }); this.reapply(); return d;
   }
   remove(id: number, actor: string) {
@@ -178,7 +178,7 @@ export class TslHub {
       const rt = this.rt.get(d.id) ?? this.newRt(); this.rt.set(d.id, rt);
       if (!this.wantsOut(d)) { clearInterval(rt.refresh); rt.refresh = undefined; rt.tcp?.destroy(); rt.tcp = undefined; continue; }
       if (d.outTransport === "tcp" && !rt.tcp && !rt.retry) this.connect(d);
-      if (!rt.refresh) { rt.refresh = setInterval(() => this.sendDevice(d.id, true), d.refreshS * 1000); rt.refresh.unref?.(); }
+      if (!rt.refresh) { const id = d.id; rt.refresh = setInterval(() => this.sendDevice(id, true), d.refreshS * 1000); rt.refresh.unref?.(); }
     }
   }
   private closeListener(l: { udp?: dgram.Socket; tcp?: net.Server; conns: Set<net.Socket> }) {
@@ -291,23 +291,30 @@ export class TslHub {
     this.engine.log("tsl", "tsl.alert", { device: d.name, message });
   }
 
-  private connect(d: TslDevice) {
-    const rt = this.rt.get(d.id)!; rt.retry = undefined;
-    if (this.stopped || !this.wantsOut(d) || this.devices.get(d.id) !== d) return;
-    const s = net.connect({ host: d.host, port: d.port }); rt.tcp = s; s.setNoDelay(true);
-    s.setTimeout(5000, () => { if (!rt.tcpUp) s.destroy(new Error("connect timeout")); });
+  /** TCP out. Everything is looked up by id at event time, so editing the device (which replaces its object) never orphans the socket or stops reconnects. */
+  private connect(dv: TslDevice) {
+    const id = dv.id, rt = this.rt.get(id); if (!rt) return; rt.retry = undefined;
+    const cur = () => this.devices.get(id), live = () => !this.stopped && this.rt.get(id) === rt;
+    const d0 = cur(); if (!live() || !d0 || !this.wantsOut(d0) || d0.outTransport !== "tcp") return;
+    const where = `TCP ${d0.host}:${d0.port}`;
+    const s = net.connect({ host: d0.host, port: d0.port }); rt.tcp = s; s.setNoDelay(true);
+    s.setTimeout(5000, () => { if (rt.tcp === s && !rt.tcpUp) s.destroy(new Error("connect timeout")); });
     s.on("connect", () => {
-      s.setTimeout(0); s.setKeepAlive(true, 3000); // detects a half-open link (display rebooted / cable pulled) within seconds
+      if (rt.tcp !== s || !live()) { s.destroy(); return; }
+      s.setTimeout(0); s.setKeepAlive(true, 3000); // detects a half-open link (display rebooted / cable pulled)
       if (rt.connectedAt !== null) rt.reconnects++;
       rt.tcpUp = true; rt.connectedAt = Date.now(); rt.backoff = 1000; rt.txError = null; rt.sent.clear(); rt.q.clear();
-      this.engine.emit("change", { type: "tsl" }); this.sendDevice(d.id, true);
+      this.engine.emit("change", { type: "tsl" }); this.sendDevice(id, true);
     });
     s.on("data", () => {});
-    s.on("error", (e) => this.txError(d, `TCP ${d.host}:${d.port} — ${e.message}`));
+    s.on("error", (e) => { const d = cur(); if (rt.tcp === s && live() && d) this.txError(d, `${where} — ${e.message}`); });
     s.on("close", () => {
-      const was = rt.tcpUp; rt.tcpUp = false; if (rt.tcp === s) rt.tcp = undefined; rt.q.clear(); rt.sent.clear();
-      if (was) { this.txError(d, `TCP ${d.host}:${d.port} — connection closed`); }
-      if (!this.stopped && this.devices.get(d.id) === d && this.wantsOut(d)) { rt.retry = setTimeout(() => this.connect(d), rt.backoff); rt.retry.unref?.(); rt.backoff = Math.min(rt.backoff * 2, 5000); }
+      if (rt.tcp !== s) return; // an older socket
+      const was = rt.tcpUp; rt.tcpUp = false; rt.tcp = undefined; rt.q.clear(); rt.sent.clear();
+      const d = cur(); if (!live() || !d) return;
+      if (was) this.txError(d, `${where} — connection closed`);
+      if (this.wantsOut(d) && d.outTransport === "tcp") { rt.retry = setTimeout(() => { const n = cur(); if (n) this.connect(n); }, rt.backoff); rt.retry.unref?.(); rt.backoff = Math.min(rt.backoff * 2, 5000); }
+      this.engine.emit("change", { type: "tsl" });
     });
   }
 
@@ -375,10 +382,11 @@ export class TslHub {
   }
   /** one packet per write/datagram, paced by txGapMs */
   private pump(id: number) {
-    const d = this.devices.get(id), rt = this.rt.get(id); if (!d || !rt || rt.pumping) return;
+    const rt = this.rt.get(id); if (!rt || rt.pumping) return;
     const next = () => {
       rt.pumping = false; rt.pumpT = undefined;
-      if (this.stopped || this.devices.get(id) !== d || !rt.q.size) return;
+      const d = this.devices.get(id);
+      if (this.stopped || !d || this.rt.get(id) !== rt || !rt.q.size) return;
       if (d.outTransport === "tcp" && (!rt.tcpUp || !rt.tcp)) { rt.q.clear(); return; }
       const [addr, e] = rt.q.entries().next().value!; rt.q.delete(addr);
       const ok = () => { rt.txPackets++; rt.bytesTx += e.pkt.length; rt.lastTx = Date.now(); rt.names.set(addr, { addr, text: e.text, tally: e.tally, ts: rt.lastTx }); };
@@ -392,7 +400,7 @@ export class TslHub {
         this.udpOut.send(e.pkt, d.port, d.host, (err) => { if (err) { rt.sent.clear(); this.txError(d, `UDP ${d.host}:${d.port} — ${err.message}`); } else if (rt.txError) { rt.txError = null; this.engine.emit("change", { type: "tsl" }); } });
         ok();
       }
-      if (rt.q.size) { rt.pumping = true; rt.pumpT = setTimeout(next, d.txGapMs); rt.pumpT.unref?.(); }
+      if (rt.q.size) { rt.pumping = true; rt.pumpT = setTimeout(next, Number.isFinite(d.txGapMs) ? d.txGapMs : 5); rt.pumpT.unref?.(); }
     };
     next();
   }
@@ -404,7 +412,22 @@ export class TslHub {
       state: !this.wantsOut(d) ? "off" : d.outTransport === "udp" ? "udp" : rt.tcpUp ? "connected" : rt.retry ? "reconnecting" : "connecting",
       connectedAt: rt.connectedAt, reconnects: rt.reconnects, packets: rt.txPackets, bytes: rt.bytesTx, queued: rt.q.size,
       errors: rt.errors, lastError: rt.txError, lastErrorAt: rt.lastErrorAt, refreshS: d.refreshS, txGapMs: d.txGapMs,
-      names: [...rt.names.values()].sort((a, z) => a.addr - z.addr) };
+      names: [...rt.names.values()].sort((a, z) => a.addr - z.addr), ...this.outReason(d, rt) };
+  }
+  /** one plain sentence saying why names are / are not going out */
+  private outReason(d: TslDevice, rt: DevRt): { ok: boolean; reason: string } {
+    if (!d.enabled) return { ok: false, reason: "Device is disabled — enable it to send names." };
+    if (d.direction === "in") return { ok: false, reason: "Direction is In only — set Out or Both to send names." };
+    const map = this.outMapOf(d);
+    if (!map.length) return { ok: false, reason: d.outUsesInMap ? "No mapped addresses — the In map is empty (Out uses the In map)." : "No mapped addresses — add Out map rows (address → destination)." };
+    if (d.outTransport === "tcp" && !rt.tcpUp) {
+      const err = rt.txError ? ` Last error: ${rt.txError}.` : "";
+      return { ok: false, reason: rt.retry ? `Not connected to ${d.host}:${d.port} — retrying.${err}` : `Connecting to ${d.host}:${d.port}…${err}` };
+    }
+    if (map.every((m) => !this.outFor(m.vdest, d.sendTally).text)) return { ok: false, reason: "Mapped destinations have no source routed, so names are blank." };
+    if (rt.q.size) return { ok: true, reason: `Sending (${rt.q.size} queued).` };
+    const last = Math.max(0, ...[...rt.names.values()].map((n) => n.ts));
+    return { ok: true, reason: last ? `OK — ${map.length} addresses, queue idle, last packet ${Math.round((Date.now() - last) / 1000)} s ago, refresh every ${d.refreshS} s.` : "Connected, nothing sent yet." };
   }
 
   // ---------- views ----------
