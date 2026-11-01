@@ -110,6 +110,10 @@ export async function buildApp(cfg: AppConfig) {
   app.put("/api/tsl/devices/:id", async (req) => tsl.update(id(req), req.body ?? {}, user(req)));
   app.delete("/api/tsl/devices/:id", async (req) => { tsl.remove(id(req), user(req)); return { ok: true }; });
   app.get("/api/tsl/devices/:id/seen", async (req) => tsl.seen(id(req)));
+  app.get("/api/tsl/log", async () => tsl.log());
+  app.delete("/api/tsl/log", async () => { tsl.clearLog(); return { ok: true }; });
+  app.post("/api/tsl/monitors", async (req) => { const b = (req.body ?? {}) as any; return tsl.addMonitor(b.transport === "tcp" ? "tcp" : "udp", Number(b.port)); });
+  app.delete("/api/tsl/monitors/:transport/:port", async (req) => { const p = req.params as any; return tsl.removeMonitor(p.transport === "tcp" ? "tcp" : "udp", Number(p.port)); });
   app.get("/api/tally", async () => tsl.snapshot());
   app.put("/api/tally/override/:id", async (req) => { const s = (req.body as any)?.state; if (!["pgm", "pvw", "both", "off", null].includes(s)) throw new Error("state must be pgm, pvw, both, off or null"); tsl.setOverride(id(req), s, user(req)); return tsl.snapshot(); });
   app.delete("/api/tally/override", async (req) => { tsl.clearOverrides(user(req)); return tsl.snapshot(); });

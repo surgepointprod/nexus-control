@@ -173,6 +173,12 @@ Carbonite (DashBoard):
 3. MultiViewer: Configuration → MultiViewers → MV → box → Label on, Display **Router** (TSL name only) or **Switcher and Router**.
 4. Check the Nexus "Received" table shows the Carbonite's addresses; mnemonics/MV labels should show the Nexus UMD names. Note: a Carbonite input with a TSL ID shows a blank name until a TSL name arrives, and passes the TSL name on to its own downstream TSL devices (so the tally it sends Nexus will carry Nexus names; harmless).
 
+Older Carbonite / Carbonite MultiMedia / Ultra panel menus (no "TSL" setting on the Network page — tally out is not on by default, it is an outgoing *device*): MENU → SYSTEM → NEXT → NEXT → **Device Config** → Add → Slot = a free ethernet slot → Type **SerialTally** (newer software: **TSL UMD**) → SubType **TSLUMD_1.0** (TSL 3.1) → IP = the Nexus server → Port = the Nexus listen port, Transport UDP. Don't use the input's "TSL" assignment for this; that is for receiving names. The address table differs per model (Carbonite / MultiMedia: 1–24 = inputs, 110 = Program, 111 = Preview; Black: 1–36 inputs), see Ross's "TSL UMD Protocol Setup" page.
+
+**Which IP does the tally come from?** The frame, not the control panel (they have separate IPs; defaults are frame 192.168.0.123, panel 192.168.0.129). "Accept tally from IP" on the Nexus device is blank (= any) by default for Both, and separate from the IP names are sent to. Set it only if you need to lock it down.
+
+**Packet log** (bottom of the TSL page): every TSL packet arriving on any Nexus listen port, with time, port, sender IP:port, protocol guess (3.1 / 5.0), addresses, and the matching device, or "unmatched" if no device accepts it. "Monitor an extra port" opens a listen-only UDP/TCP port to find out what a device is actually sending, and where. The Received table also shows each address's sender IP:port.
+
 ### Ultrix multiviewer (UMD + tally out)
 1. Nexus: add a device, Direction **Out**, IP = Ultrix, protocol 5.0, port 4492 UDP / 5729 TCP (3.1: 4490 / 5727). Map index → destination for each PiP.
 2. Ultrix DashBoard: enable the TSL input and set each PiP's TSL ID to the mapped index; in UltriScape enable UMD text and tally on the PiPs.

@@ -100,6 +100,13 @@ try {
   await waitFor(async () => (await s.call("GET", "/api/tally")).srcTally[vs("SRC 001")] === "pgm", 4000, "tally still in");
   ok("direction both: Carbonite keeps sending tally and receives UMD names on its own addresses over TCP 5727, no tally echoed");
 
+  // frame IP ≠ names IP: tally from any source still accepted; Received + packet log show the source IP:port
+  await sw.send([{ addr: 2, pgm: true, pvw: false }]);
+  await page.waitForFunction(() => /127\.0\.0\.1:\d+/.test(document.querySelector("[data-testid=tsl-seen]")?.textContent ?? ""), null, { timeout: 5000 });
+  await page.waitForFunction(() => { const t = document.querySelector("[data-testid=tsl-log]")?.textContent ?? ""; return /127\.0\.0\.1:\d+/.test(t) && /Carbonite/.test(t) && /3\.1|5\.0/.test(t); }, null, { timeout: 5000 });
+  await page.fill("[data-testid=tsl-mon-port]", "0"); await page.click("[data-testid=tsl-mon-add]"); // invalid → error, no crash
+  ok("Received table and packet log show the sender IP:port; tally accepted regardless of names IP");
+
   // alert for a device that can't connect
   await s.call("POST", "/api/tsl/devices", { name: "Dead MV", protocol: "5.0", transport: "tcp", direction: "out", host: "127.0.0.1", port: 1, outMap: [] });
   await page.waitForFunction(() => [...document.querySelectorAll("[data-testid=alert]")].some((a) => /Dead MV/.test(a.textContent ?? "")), null, { timeout: 5000 });

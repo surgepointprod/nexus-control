@@ -532,7 +532,7 @@ function Side({ state, alerts, clear }: any) {
 }
 
 const TSL_PORTS: Record<string, Record<string, number>> = { "3.1": { udp: 4490, tcp: 5727 }, "5.0": { udp: 4492, tcp: 5729 } };
-const blankDev = () => ({ name: "", enabled: true, protocol: "5.0", transport: "udp", direction: "in", host: "", port: 4492, listenPort: 4492, screen: 0, brightness: 3, pgmBit: 1, pvwBit: 2, timeoutS: 0, refreshS: 5, inMap: [] as any[], outMap: [] as any[], outTransport: "udp", sendTally: true, outUsesInMap: true });
+const blankDev = () => ({ name: "", enabled: true, protocol: "5.0", transport: "udp", direction: "in", host: "", port: 4492, listenPort: 4492, screen: 0, brightness: 3, pgmBit: 1, pvwBit: 2, timeoutS: 0, refreshS: 5, inMap: [] as any[], outMap: [] as any[], outTransport: "udp", sendTally: true, outUsesInMap: true, inFrom: "" });
 const CARBONITE_RX: Record<string, number> = { "3.1": 5727, "5.0": 5728 }; // Carbonite accepts TSL names on TCP 5727 (3.1) / 5728 (5)
 const ago = (t: number | null) => (t ? `${Math.max(0, Math.round((Date.now() - t) / 1000))} s ago` : "never");
 function tslPill(s: any) {
@@ -596,7 +596,8 @@ function TslPage({ state, setMsg }: any) {
         <label>Protocol<select data-testid="tsl-protocol" value={edit.protocol} onChange={(e) => F("protocol", e.target.value)}><option value="5.0">TSL 5.0</option><option value="3.1">TSL 3.1</option></select></label>
         <label>{edit.direction === "both" ? "Tally-in transport" : "Transport"}<select data-testid="tsl-transport" value={edit.transport} onChange={(e) => F("transport", e.target.value)}><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
         <label>Direction<select data-testid="tsl-direction" value={edit.direction} onChange={(e) => F("direction", e.target.value)}><option value="in">In (tally from device)</option><option value="out">Out (UMD + tally to device)</option><option value="both">Both</option></select></label>
-        <label>IP<input data-testid="tsl-host" value={edit.host} placeholder={edit.direction === "in" ? "any" : "e.g. 10.0.1.60"} onChange={(e) => F("host", e.target.value)} /></label>
+        {outs && <label>{edit.direction === "both" ? "Send names to IP" : "Device IP"}<input data-testid="tsl-host" value={edit.host} placeholder="e.g. 10.0.1.60" onChange={(e) => F("host", e.target.value)} /></label>}
+        {ins && <label title="Only accept tally from this source IP. Leave blank to accept from any IP — a Carbonite sends from its FRAME IP, not the panel IP.">Accept tally from IP<input data-testid="tsl-infrom" value={edit.inFrom ?? ""} placeholder="any" onChange={(e) => F("inFrom", e.target.value)} /></label>}
         {ins && <label>Listen port<input data-testid="tsl-listen" type="number" value={edit.listenPort} onChange={(e) => F("listenPort", +e.target.value)} /></label>}
         {edit.direction === "both" && <label>Out transport<select data-testid="tsl-outtransport" value={edit.outTransport} onChange={(e) => F("outTransport", e.target.value)}><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>}
         {outs && <label>Device port<input data-testid="tsl-port" type="number" value={edit.port} onChange={(e) => F("port", +e.target.value)} /></label>}
@@ -615,12 +616,31 @@ function TslPage({ state, setMsg }: any) {
       <div className="tsl-maps">
         {ins && <MapEditor label="Tally in: address → destination" rows={edit.inMap} onChange={(r: any) => F("inMap", r)} state={state} testId="tsl-inmap" />}
         {outs && !(edit.direction === "both" && edit.outUsesInMap) && <MapEditor label="UMD out: address → destination" rows={edit.outMap} onChange={(r: any) => F("outMap", r)} state={state} testId="tsl-outmap" />}
-        {ins && edit.id && <div className="tsl-map"><h4>Received</h4><table className="tokens" data-testid="tsl-seen"><thead><tr><th>Address</th><th>Tally</th><th>Text</th><th>Destination</th></tr></thead><tbody>
-          {seen.length ? seen.map((r) => <tr key={r.addr}><td className="mono">{r.addr}</td><td>{r.pgm && <i className="tl pgm" />}{r.pvw && <i className="tl pvw" />}</td><td>{r.text}</td>
-            <td>{r.vdest != null ? vdName(state, r.vdest) : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={4} className="muted">Nothing received.</td></tr>}</tbody></table></div>}
+        {ins && edit.id && <div className="tsl-map"><h4>Received</h4><table className="tokens" data-testid="tsl-seen"><thead><tr><th>Address</th><th>Tally</th><th>Text</th><th>From</th><th>Destination</th></tr></thead><tbody>
+          {seen.length ? seen.map((r) => <tr key={r.addr}><td className="mono">{r.addr}</td><td>{r.pgm && <i className="tl pgm" />}{r.pvw && <i className="tl pvw" />}</td><td>{r.text}</td><td className="mono">{r.from}</td>
+            <td>{r.vdest != null ? vdName(state, r.vdest) : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={5} className="muted">Nothing received.</td></tr>}</tbody></table></div>}
       </div>
       <p><button className="primary" data-testid="tsl-save" onClick={save}>Save</button> <button onClick={() => setEdit(null)}>Close</button></p>
     </div>}
+    <PacketLog setMsg={setMsg} />
+  </div>;
+}
+function PacketLog({ setMsg }: any) {
+  const [log, setLog] = useState<any>({ entries: [], monitors: [], listening: [] }); const [mt, setMt] = useState("udp"); const [mp, setMp] = useState("");
+  const f = useCallback(() => api("GET", "/api/tsl/log").then(setLog).catch(() => {}), []);
+  useEffect(() => { f(); const t = setInterval(f, 1000); return () => clearInterval(t); }, [f]);
+  const err = (e: any) => setMsg({ text: e.message, error: true });
+  return <div className="tsl-map" data-testid="tsl-log">
+    <h4>Packet log — every TSL packet received on any port, matched or not</h4>
+    <p className="muted">Listening on: {[...log.listening, ...log.monitors.map((m: any) => ({ ...m, mon: true }))].map((l: any) => `${l.transport.toUpperCase()} ${l.port}${l.mon ? " (monitor)" : ""}${l.error ? ` — ${l.error}` : ""}`).join(", ") || "nothing"}</p>
+    <p>Monitor an extra port: <select data-testid="tsl-mon-transport" value={mt} onChange={(e) => setMt(e.target.value)}><option value="udp">UDP</option><option value="tcp">TCP</option></select>
+      <input data-testid="tsl-mon-port" type="number" placeholder="port" value={mp} onChange={(e) => setMp(e.target.value)} style={{ width: 90 }} />
+      <button data-testid="tsl-mon-add" onClick={() => api("POST", "/api/tsl/monitors", { transport: mt, port: +mp }).then(f).catch(err)}>Listen</button>{" "}
+      {log.monitors.map((m: any) => <button key={`${m.transport}${m.port}`} onClick={() => api("DELETE", `/api/tsl/monitors/${m.transport}/${m.port}`).then(f).catch(err)}>stop {m.transport.toUpperCase()} {m.port} ✕</button>)}
+      {" "}<button data-testid="tsl-log-clear" onClick={() => api("DELETE", "/api/tsl/log").then(f).catch(err)}>Clear log</button></p>
+    <table className="tokens"><thead><tr><th>Time</th><th>On</th><th>From</th><th>Bytes</th><th>Protocol</th><th>Addresses</th><th>Device</th></tr></thead><tbody>
+      {log.entries.length ? log.entries.slice(0, 100).map((e: any, i: number) => <tr key={i}><td className="mono">{new Date(e.ts).toLocaleTimeString()}</td><td className="mono">{e.listener}</td><td className="mono">{e.from}</td><td>{e.bytes}</td><td>{e.proto}</td><td className="mono">{e.addrs.join(", ")}</td><td>{e.matched.length ? e.matched.join(", ") : <span className="muted">unmatched</span>}</td></tr>)
+        : <tr><td colSpan={7} className="muted">Nothing received yet.</td></tr>}</tbody></table>
   </div>;
 }
 function TallyPage({ state, setMsg }: any) {

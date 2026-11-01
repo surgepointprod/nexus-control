@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { Engine } from "../src/engine/engine.js";
 import { Store } from "../src/engine/store.js";
@@ -123,6 +125,32 @@ describe("TSL hub", () => {
       e.setUmd(cam1.id, "Wide 2"); await wait(() => names.state.get(1)?.text === "Wide 2" && names.state.get(2)?.text === "Wide 2");
       hub.update(dev.id, { sendTally: true }, "t"); await wait(() => (names.state.get(1)?.raw ?? 0) !== 0, 4000); // optional tally out
     });
+  it("Carbonite frame IP ≠ names IP: tally accepted from any source unless 'accept from' is set; packet log shows source + unmatched; monitor ports", async () => {
+    const in1 = vd("CARB IN 1", 20);
+    const dev = hub.create({ name: "Carbonite", protocol: "3.1", transport: "udp", direction: "both", outTransport: "tcp", host: "10.255.255.1", port: 5727, listenPort: 0, pgmBit: 2, pvwBit: 1, inMap: [{ addr: 1, vdest: in1.id }] }, "t");
+    expect(dev.inFrom).toBe(""); // both: names go to host, tally accepted from anywhere
+    await wait(() => !!hub.boundPort(dev.id));
+    const sw = new TslSwitcherSim({ protocol: "3.1", transport: "udp", port: hub.boundPort(dev.id)!, pgmBit: 2, pvwBit: 1 }); await sw.open(); closers.push(() => sw.close());
+    await sw.send([{ addr: 1, pgm: true, pvw: false }]);
+    await wait(() => hub.seen(dev.id).length === 1);
+    expect(hub.seen(dev.id)[0].from).toMatch(/^127\.0\.0\.1:\d+$/);
+    let l = hub.log().entries[0]; expect(l.proto).toBe("3.1"); expect(l.addrs).toEqual([1]); expect(l.matched).toEqual(["Carbonite"]); expect(l.from).toMatch(/^127\.0\.0\.1:/);
+    hub.update(dev.id, { inFrom: "10.9.9.9" }, "t"); hub.clearLog();
+    await sw.send([{ addr: 2, pgm: true, pvw: false }]);
+    await wait(() => hub.log().entries.length === 1);
+    l = hub.log().entries[0]; expect(l.matched).toEqual([]); expect(hub.seen(dev.id).some((x) => x.addr === 2)).toBe(false); // filtered, but still visible in the log
+    // an "in" device keeps its old host filter on upgrade
+    const legacy = hub.create({ name: "Old", protocol: "5.0", transport: "udp", direction: "in", host: "10.1.1.1", listenPort: 0 }, "t"); expect(legacy.inFrom).toBe("10.1.1.1");
+    // monitor port: listen-only, logged as unmatched
+    const free = await new Promise<number>((res) => { const s = require("node:dgram").createSocket("udp4"); s.bind(0, () => { const p = s.address().port; s.close(() => res(p)); }); });
+    hub.addMonitor("udp", free); hub.clearLog();
+    const m = new TslSwitcherSim({ protocol: "5.0", transport: "udp", port: free }); await m.open(); closers.push(() => m.close());
+    await m.send([{ addr: 7, pgm: true, pvw: false }]);
+    await wait(() => hub.log().entries.length === 1);
+    l = hub.log().entries[0]; expect(l.listener).toBe(`UDP ${free}`); expect(l.proto).toBe("5.0"); expect(l.addrs).toEqual([7]); expect(l.matched).toEqual([]);
+    expect(hub.log().monitors).toEqual([{ transport: "udp", port: free, error: null }]);
+    await hub.removeMonitor("udp", free); expect(hub.log().monitors).toEqual([]);
+  });
   it("persists devices, validates input, alerts when TCP out cannot connect", async () => {
     const d = vd("MV 1", 0);
     expect(() => hub.create({ name: "x", direction: "out", inMap: [] }, "t")).toThrow(/IP/);

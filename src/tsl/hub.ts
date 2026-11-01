@@ -33,10 +33,13 @@ export interface TslDevice {
   sendTally: boolean;
   /** BOTH: send UMD names on the tally-in addresses (same address → destination map) instead of outMap */
   outUsesInMap: boolean;
+  /** IN: accept tally only from this source IP (blank = any). Separate from host, because a Carbonite sends from its FRAME IP, which may not be the address names go to. */
+  inFrom: string;
 }
+export interface RxLogEntry { ts: number; listener: string; from: string; bytes: number; proto: string; addrs: number[]; matched: string[] }
 export type TallyState = "pgm" | "pvw" | "both";
 export type Override = TallyState | "off";
-interface Rx { pgm: boolean; pvw: boolean; text: string; ts: number }
+interface Rx { pgm: boolean; pvw: boolean; text: string; ts: number; from: string }
 interface DevRt {
   rx: Map<number, Rx>; rxPackets: number; lastRx: number | null; rxOnline: boolean; rxError: string | null;
   tcp?: net.Socket; tcpUp: boolean; txPackets: number; lastTx: number | null; txError: string | null; retry?: NodeJS.Timeout; refresh?: NodeJS.Timeout;
@@ -76,6 +79,7 @@ export class TslHub {
     this.stopped = true; clearInterval(this.tick); clearTimeout(this.timer);
     for (const r of this.rt.values()) { clearTimeout(r.retry); clearInterval(r.refresh); r.tcp?.destroy(); }
     for (const l of this.listeners.values()) await this.closeListener(l);
+    for (const m of this.monitors.values()) await this.closeListener(m); this.monitors.clear();
     this.listeners.clear(); this.udpOut?.close(); this.udpOut = undefined;
   }
 
@@ -115,6 +119,7 @@ export class TslHub {
       outTransport: pick<string>("outTransport", transport) === "tcp" ? "tcp" : "udp",
       sendTally: !!pick("sendTally", direction !== "both"),
       outUsesInMap: direction === "both" && !!pick("outUsesInMap", true),
+      inFrom: String(pick<string>("inFrom", direction === "in" ? host : "") ?? "").trim(),
     };
   }
   private save() { this.store.run("INSERT OR REPLACE INTO setting VALUES ('tsl_devices', ?)", [JSON.stringify([...this.devices.values()])]); }
@@ -162,6 +167,7 @@ export class TslHub {
     const want = new Map<string, { kind: Transport; port: number }>();
     for (const d of this.devices.values()) if (this.wantsIn(d)) want.set(`${d.transport}:${d.listenPort}:${d.listenPort === 0 ? d.id : ""}`, { kind: d.transport, port: d.listenPort });
     for (const [k, l] of this.listeners) if (!want.has(k)) { this.closeListener(l); this.listeners.delete(k); }
+    for (const w of want.values()) { const mk = `${w.kind}:${w.port}`; const m = this.monitors.get(mk); if (m) { this.monitors.delete(mk); void this.closeListener(m); } }
     for (const [k, w] of want) if (!this.listeners.has(k)) this.listeners.set(k, this.openListener(k, w.kind, w.port));
     for (const d of this.devices.values()) {
       const rt = this.rt.get(d.id) ?? this.newRt(); this.rt.set(d.id, rt);
@@ -175,8 +181,34 @@ export class TslHub {
   }
   private devicesOn(key: string, remote: string) {
     const ip = remote.replace(/^::ffff:/, "");
-    return [...this.devices.values()].filter((d) => this.wantsIn(d) && `${d.transport}:${d.listenPort}:${d.listenPort === 0 ? d.id : ""}` === key && (!d.host || d.host === ip || d.host === "0.0.0.0" || (d.host === "localhost" && (ip === "127.0.0.1" || ip === "::1"))));
+    return [...this.devices.values()].filter((d) => { const f = d.inFrom ?? ""; return this.wantsIn(d) && `${d.transport}:${d.listenPort}:${d.listenPort === 0 ? d.id : ""}` === key && (!f || f === ip || f === "0.0.0.0" || (f === "localhost" && (ip === "127.0.0.1" || ip === "::1"))); });
   }
+  private rxLog: RxLogEntry[] = [];
+  /** every TSL packet/chunk received on any listener (incl. monitor ports), matched or not */
+  private logRx(listener: string, remote: string, rport: number, buf: Buffer, matched: TslDevice[]) {
+    const from = `${remote.replace(/^::ffff:/, "")}:${rport}`;
+    let proto = "?", addrs: number[] = [];
+    try {
+      const b = buf[0] === DLE ? (new Unwrap5().push(buf)[0] ?? buf) : buf;
+      const m5 = buf[0] !== undefined && buf[0] < 0x80 ? decode5(b) : null;
+      if (m5 && m5.msgs.length) { proto = buf[0] === DLE ? "5.0 (wrapped)" : "5.0"; addrs = m5.msgs.map((x) => x.index); }
+      else { const r = decode31All(buf); if (r.msgs.length) { proto = "3.1"; addrs = r.msgs.map((x) => x.address); } }
+    } catch { /* unknown */ }
+    this.rxLog.push({ ts: Date.now(), listener, from, bytes: buf.length, proto, addrs: addrs.slice(0, 32), matched: matched.map((d) => d.name) });
+    if (this.rxLog.length > 300) this.rxLog.splice(0, this.rxLog.length - 300);
+  }
+  log() { return { entries: [...this.rxLog].reverse(), monitors: this.monitorList(), listening: [...this.listeners.values()].map((l) => ({ transport: l.kind, port: l.port, error: l.error ?? null })) }; }
+  clearLog() { this.rxLog = []; }
+  private monitors = new Map<string, any>();
+  monitorList() { return [...this.monitors.values()].map((m) => ({ transport: m.kind as Transport, port: m.port as number, error: (m.error ?? null) as string | null })); }
+  /** open a listen-only port just to see what arrives (nothing is ingested) */
+  addMonitor(transport: Transport, port: number) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("port must be 1–65535");
+    const k = `${transport}:${port}`; if (this.monitors.has(k)) return this.monitorList();
+    if ([...this.listeners.values()].some((l) => l.kind === transport && l.port === port)) throw new Error(`${transport.toUpperCase()} ${port} is already a device listen port — its packets are already logged`);
+    const l: any = this.openListener(`monitor:${k}`, transport, port); l.monitor = true; this.monitors.set(k, l); return this.monitorList();
+  }
+  async removeMonitor(transport: Transport, port: number) { const k = `${transport}:${port}`; const l = this.monitors.get(k); if (l) { this.monitors.delete(k); await this.closeListener(l); } return this.monitorList(); }
   private openListener(key: string, kind: Transport, port: number) {
     const l: any = { kind, port, conns: new Set<net.Socket>() };
     const fail = (e: Error) => { l.error = e.message; for (const d of this.devices.values()) if (this.wantsIn(d) && `${d.transport}:${d.listenPort}:${d.listenPort === 0 ? d.id : ""}` === key) this.rxError(d, `cannot listen on ${kind.toUpperCase()} ${port}: ${e.message}`); };
@@ -184,12 +216,12 @@ export class TslHub {
       const s = dgram.createSocket({ type: "udp4", reuseAddr: true }); l.udp = s;
       s.on("error", fail);
       s.on("listening", () => { l.port = s.address().port; l.error = undefined; });
-      s.on("message", (msg, r) => { for (const d of this.devicesOn(key, r.address)) this.ingest(d, msg, null); });
+      s.on("message", (msg, r) => { const ds = this.devicesOn(key, r.address); this.logRx(`UDP ${l.port}`, r.address, r.port, msg, ds); for (const d of ds) this.ingest(d, msg, null, `${r.address.replace(/^::ffff:/, "")}:${r.port}`); });
       s.bind(port);
     } else {
       const srv = net.createServer((c) => {
         l.conns.add(c); const streams = new Map<number, { u: Unwrap5; raw: Buffer; wrapped: boolean | null }>();
-        c.on("data", (chunk: Buffer) => { for (const d of this.devicesOn(key, c.remoteAddress ?? "")) { let st = streams.get(d.id); if (!st) streams.set(d.id, (st = { u: new Unwrap5(), raw: Buffer.alloc(0), wrapped: null })); this.ingest(d, chunk, st); } });
+        c.on("data", (chunk: Buffer) => { const ds = this.devicesOn(key, c.remoteAddress ?? ""); this.logRx(`TCP ${l.port}`, c.remoteAddress ?? "", c.remotePort ?? 0, chunk, ds); for (const d of ds) { let st = streams.get(d.id); if (!st) streams.set(d.id, (st = { u: new Unwrap5(), raw: Buffer.alloc(0), wrapped: null })); this.ingest(d, chunk, st, `${(c.remoteAddress ?? "").replace(/^::ffff:/, "")}:${c.remotePort}`); } });
         c.on("error", () => {}); c.on("close", () => l.conns.delete(c));
       });
       l.tcp = srv; srv.on("error", fail);
@@ -203,7 +235,7 @@ export class TslHub {
     return this.listeners.get(`${d.transport}:${d.listenPort}:${d.listenPort === 0 ? d.id : ""}`)?.port;
   }
 
-  private ingest(d: TslDevice, chunk: Buffer, st: { u: Unwrap5; raw: Buffer; wrapped: boolean | null } | null) {
+  private ingest(d: TslDevice, chunk: Buffer, st: { u: Unwrap5; raw: Buffer; wrapped: boolean | null } | null, from = "") {
     const rt = this.rt.get(d.id); if (!rt) return;
     const upd: { addr: number; pgm: boolean; pvw: boolean; text: string }[] = [];
     if (d.protocol === "3.1") {
@@ -230,7 +262,7 @@ export class TslHub {
     let changed = false;
     for (const u of upd) {
       const p = rt.rx.get(u.addr); if (!p || p.pgm !== u.pgm || p.pvw !== u.pvw) changed = true;
-      rt.rx.set(u.addr, { pgm: u.pgm, pvw: u.pvw, text: u.text, ts: now });
+      rt.rx.set(u.addr, { pgm: u.pgm, pvw: u.pvw, text: u.text, ts: now, from });
     }
     if (rt.rx.size > 2048) for (const k of [...rt.rx.keys()].slice(0, rt.rx.size - 2048)) rt.rx.delete(k);
     if (changed) this.schedule(0);
