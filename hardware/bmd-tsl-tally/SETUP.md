@@ -1,177 +1,158 @@
 # Nexus → Blackmagic MultiView tally (Arduino + 3G-SDI Shield)
 
-This guide sets up firmware that listens for **Nexus TSL 3.1 UDP** (the same packets Nexus already sends for UMD/tally out) and drives **program/preview tally** on a **Blackmagic 3G-SDI Shield for Arduino**, which embeds ATEM-compatible SDI tally for a standalone **MultiView** (last SDI input).
+**Status: prototype / bench bring-up — not a ready-to-air release.**  
+Physical Uno + Ethernet + BMD shield + MultiView has **not** been tested here. Host parser tests and `arduino-cli` compiles only prove sketch structure and TSL parsing against Nexus’s codec. Treat first power-up as experimental.
 
-**Physical hardware was not tested in this workstream.** Compile/host tests only prove the sketch builds and the TSL parser matches Nexus encoding. Validate on your bench before air.
+Firmware listens for **Nexus TSL 3.1 UDP** (same 18-byte packets Nexus already sends) and drives **program/preview** on a **Blackmagic 3G-SDI Shield for Arduino** for standalone MultiView SDI tally (last input).
 
 ## Scope
 
 | In | Out of scope |
 |---|---|
-| TSL **3.1** UDP from Nexus | TSL **5.0** (not implemented) |
-| Program + preview bits → BMD camera IDs | UMD text on MultiView labels over IP (MultiView labels are Setup/Ethernet, not TSL) |
-| I²C control of the BMD shield | Changing Nexus runtime code (not required) |
-| Uno R3 + W5500 Ethernet + BMD shield | Claiming an untested shield stack “just works” without your verification |
+| TSL **3.1** UDP from Nexus | TSL **5.0** |
+| Program + preview bits → BMD camera IDs | MultiView UMD labels over IP |
+| I²C control of the BMD shield | Nexus runtime code changes |
+| Documented pinout-compatible parts list | Claiming a verified multi-shield stack |
 
 ## Authoritative references
 
-- Blackmagic MultiView manual (SDI tally on last input; Ethernet protocol is routing/config, not tally inject):  
+- MultiView manual (SDI tally on last input; Ethernet ≠ tally inject):  
   https://documents.blackmagicdesign.com/UserManuals/BlackmagicMultiViewManual.pdf
-- Blackmagic 3G-SDI Shield for Arduino manual (`setCameraTally`, I²C, 12 V power):  
+- 3G-SDI Shield manual (`begin`, `setOverride`, `setCameraTally`, 12 V):  
   https://documents.blackmagicdesign.com/UserManuals/ShieldForArduinoManual.pdf
-- Blackmagic camera / Control for Arduino downloads:  
-  https://www.blackmagicdesign.com/developer/products/camera/sdk-and-software  
-  https://www.blackmagicdesign.com/support
-- Arduino Ethernet Shield 2 (W5500) overview:  
+- Control for Arduino / support downloads:  
+  https://www.blackmagicdesign.com/support  
+  https://www.blackmagicdesign.com/developer/products/camera/sdk-and-software
+- Arduino Ethernet Shield Rev2:  
   https://docs.arduino.cc/hardware/ethernet-shield-rev2/
-- Nexus TSL 3.1 codec used on the wire: `src/tsl/codec.ts` (`encode31` / `decode31`) in this repo
+- Nexus wire format: `src/tsl/codec.ts` (`encode31` / `decode31`)
+- Library install notes: [LIBRARY.md](./LIBRARY.md)
 
-## BOM (supported starter target)
+## Intended hardware (pinout-checked only)
 
-| Item | Notes |
+These parts are chosen so published pinouts **do not obviously collide**. That is **not** the same as a tested stack.
+
+| Item | Role |
 |---|---|
-| **Arduino Uno R3** (or R3-footprint clone) | AVR ATmega328P; matches BMD header layout |
-| **Blackmagic 3G-SDI Shield for Arduino** | Stack on Uno; communicate over **I²C** (A4/A5) |
-| **Arduino Ethernet Shield 2 (W5500)** *or* W5500 module on SPI | SPI: D11/D12/D13, SS **D10**, SD **D4**. I²C left free for BMD |
-| **12 V DC supply for the BMD shield** | Required — powering the Uno USB alone is **not** enough for the BMD shield (official manual) |
-| Ethernet cable | Same LAN as the Nexus host |
-| SDI coax | Shield **SDI OUT** → MultiView **last input** (input **4** on MultiView 4 / 4 HD, input **16** on MultiView 16) |
+| Arduino Uno R3 | AVR host |
+| Blackmagic 3G-SDI Shield | I²C A4/A5; **12 V into BMD barrel** (USB alone is insufficient per BMD) |
+| Arduino Ethernet Shield 2 (W5500) *or* W5500 module on SPI | D10–D13, SD D4 |
+| Ethernet + SDI coax | LAN to Nexus; shield SDI OUT → MultiView input **4** or **16** |
 
-### Stacking / pins (from published pinouts — verify on your boards)
+Suggested mechanical order if you try stacking: Uno → Ethernet Shield 2 → BMD shield (stackable headers). **Verify on your boards** before relying on it. If headers/power conflict, use a W5500 breakout on the same SPI pins instead of a second full-size shield.
 
-Intended order (bottom → top):
+## Install BMDSDIControl (required before any hardware compile/upload)
 
-1. Uno R3  
-2. Ethernet Shield 2 (W5500)  
-3. BMD 3G-SDI Shield (stackable headers)
+1. Download **Control for Arduino** / Shield software from Blackmagic support or the developer page (links above). Their site may require registration — do that yourself; we do not automate signup.  
+2. Copy the installed `BMDSDIControl` folder into your Arduino `libraries` directory (Shield manual, “Installing Arduino Library Files”).  
+3. Confirm examples such as **TallyBlink** appear under File → Examples → BMDSDIControl.
 
-| Function | Pins | Conflict with W5500? |
-|---|---|---|
-| BMD I²C (preferred) | A4 SDA, A5 SCL | No — Ethernet uses SPI |
-| BMD Serial (alternate) | D0/D1 | Avoid — keep I²C mode |
-| W5500 SPI | D11–D13, SS D10 | No overlap with I²C |
-| W5500 SD | D4 | Unused by this sketch |
+### Documented tally API (must match your installed library)
 
-**Do not assert this stack until you have powered it and seen Serial + link LEDs.** If a mechanical/header conflict appears, use a **W5500 breakout** wired to the same SPI pins instead of a second full-size shield, and keep the BMD shield on the Uno.
+```cpp
+BMD_SDITallyControl_I2C sdiTallyControl(0x6E); // I2C address from BMD Setup
+sdiTallyControl.begin();                        // init bus + shield
+sdiTallyControl.setOverride(true);              // enable tally override (required)
+sdiTallyControl.setCameraTally(cam, program, preview);
+```
 
-### Power
+This sketch uses that sequence. A CI no-op stub **cannot** be uploaded: the sketch `#error`s unless you deliberately pass `-DBMD_TSL_ALLOW_STUB_BUILD` (CI only).
 
-1. Solder BMD stackable headers per the shield manual.  
-2. Mount shields.  
-3. Plug **12 V into the BMD shield barrel** (powers Arduino as well per BMD).  
-4. Do **not** rely on USB-only power for the BMD shield.  
-5. Optional USB to the Uno for Serial monitoring only after 12 V is present.
-
-## Toolchain & flash
-
-### 1. Install Arduino IDE or `arduino-cli`
-
-- IDE: https://www.arduino.cc/en/software  
-- CLI: https://arduino.github.io/arduino-cli/
-
-### 2. Board support
-
-Install **Arduino AVR Boards** (Uno).
-
-### 3. Libraries
-
-1. **Ethernet** (Arduino official, W5500 / Ethernet Shield 2).  
-2. **Official Blackmagic Control for Arduino / BMDSDIControl** from Blackmagic support/developer downloads — **required for hardware**.  
-
-   This repo ships `vendor/BMDSDIControl/` as a **compile stub** matching the documented API only. For a real shield:
-
-   - Install the official library into your Arduino `libraries` folder as `BMDSDIControl`.  
-   - Ensure the stub is **not** preferred on the include path (do not copy the stub into global libraries when flashing hardware).
-
-### 4. Configure firmware
+## Configure firmware
 
 Edit `firmware/BMDTslTally/config.h`:
 
-- `USE_DHCP` / static IP  
-- `TSL_UDP_PORT` (default **4490**, Nexus Ultrix 3.1 UDP)  
-- `ADDR_MAP` — TSL address → BMD camera / MultiView input number  
-- `PGM_BIT` / `PVW_BIT` — must match the Nexus **TSL output** device (Nexus defaults: program **1**, preview **2**)  
-- `STALE_TIMEOUT_MS` — clear tallies if Nexus stops sending  
-- `FILTER_SRC_IP` — optional lock to Nexus host IP  
-- `BMD_I2C_ADDRESS` — default `0x6E` unless changed in BMD Setup
+| Setting | Notes |
+|---|---|
+| `USE_DHCP` / static IP | Prefer static on air |
+| `TSL_UDP_PORT` | Default **4490** (Nexus Ultrix 3.1 UDP) |
+| `ADDR_MAP` | TSL address → BMD camera / MultiView input (1–99) |
+| `PGM_BIT` / `PVW_BIT` | Must match Nexus **TSL OUT** device (defaults **1** / **2**) |
+| `STALE_TIMEOUT_MS` | Per-camera clear if that address goes quiet |
+| `FILTER_SRC_IP` | Optional lock to Nexus host |
+| `BMD_I2C_ADDRESS` | Default `0x6E` |
 
-**Program / preview semantics**
+**Bits:** TSL 3.1 byte1 bits 0–3 = tally 1–4; bits 4–5 = brightness (ignored); Nexus OUT sets `(pgmBit−1)` / `(pvwBit−1)` (`hub.ts`). Display text is ignored.
 
-- TSL 3.1 control byte: bits 0–3 = tally 1–4; Nexus OUT sets bit `(pgmBit−1)` for program and `(pvwBit−1)` for preview (`src/tsl/hub.ts`).  
-- Firmware maps those bits to `setCameraTally(camera, program, preview)` on the shield.  
-- Carbonite *switcher input* devices often use pgm bit 2 / pvw bit 1; that is for tally **in** from a switcher. For this bridge, set the Nexus **out** device bits to what you put in `config.h` (usually leave Nexus defaults 1/2).
+## Compile & upload (official library only)
 
-### 5. Compile & upload
+**Never** pass `--library …/ci/stub-BMDSDIControl` for a flashable build.
 
-Arduino IDE: open `firmware/BMDTslTally/BMDTslTally.ino`, board **Arduino Uno**, upload.
+### Arduino IDE
 
-`arduino-cli` example (paths adjust to your install):
+1. Install official `BMDSDIControl` as above.  
+2. Open `firmware/BMDTslTally/BMDTslTally.ino`.  
+3. Board: **Arduino Uno**.  
+4. **Verify**, then **Upload** only if Verify succeeded against the official library.
+
+### arduino-cli (hardware)
 
 ```bash
+# After BMDSDIControl is in your Arduino libraries path, e.g.:
+#   ~/Documents/Arduino/libraries/BMDSDIControl
 arduino-cli compile --fqbn arduino:avr:uno \
-  --library hardware/bmd-tsl-tally/vendor/BMDSDIControl \
   hardware/bmd-tsl-tally/firmware/BMDTslTally
+
 arduino-cli upload -p /dev/ttyACM0 --fqbn arduino:avr:uno \
   hardware/bmd-tsl-tally/firmware/BMDTslTally
 ```
 
-(Use the official BMD library path instead of `vendor/` for hardware.)
+Helper (fails if stub would be used): `hardware/bmd-tsl-tally/scripts/compile-hardware.sh`
 
-## Nexus TSL output config
+### CI-only stub compile (not for upload)
 
-No Nexus code change. Create or edit a TSL device:
+```bash
+arduino-cli compile --fqbn arduino:avr:uno \
+  --build-property "compiler.cpp.extra_flags=-DBMD_TSL_ALLOW_STUB_BUILD" \
+  --library hardware/bmd-tsl-tally/ci/stub-BMDSDIControl \
+  hardware/bmd-tsl-tally/firmware/BMDTslTally
+```
+
+Without `-DBMD_TSL_ALLOW_STUB_BUILD`, linking the stub **fails at compile time**.
+
+## Nexus TSL output
+
+No Nexus code change. TSL device:
 
 | Field | Value |
 |---|---|
-| Direction | **Out** (or Both if you also ingest elsewhere) |
+| Direction | Out (or Both) |
 | Protocol | **3.1** |
 | Out transport | **UDP** |
-| Host | Arduino Ethernet IP |
-| Port | same as `TSL_UDP_PORT` (4490) |
-| sendTally | **on** (required — names-only will not light borders) |
-| Out map | address → destination for each MultiView window / camera |
-| pgmBit / pvwBit | match `config.h` (default 1 / 2) |
-| refreshS | e.g. 3 (keeps tallies fresh; stale timeout clears if packets stop) |
+| Host / Port | Arduino IP / `TSL_UDP_PORT` |
+| sendTally | **on** |
+| Out map | address → destination |
+| pgmBit / pvwBit | match `config.h` |
+| refreshS | e.g. 3 |
 
-Network: Arduino and Nexus on the same L2/L3 path; allow UDP to the listen port. Prefer static IP + `FILTER_SRC_IP` in production (**network trust**: TSL UDP is unauthenticated — anyone on the LAN who can spoof packets can change tally).
+**Trust:** TSL UDP is unauthenticated — filter source IP and keep the port off untrusted networks.
 
-## MultiView setup
+## MultiView
 
-1. Enable **SDI Tally** overlay (Setup / switches — see MultiView manual).  
-2. Connect shield **SDI OUT** to MultiView input **4** or **16** (model-dependent).  
-3. Align MultiView input / camera numbers with `ADDR_MAP` camera IDs.  
-4. MultiView 4 HD: optional tally override / camera number fields in Setup.  
-5. **No SDI into the shield:** BMD shield can generate black + tally (manual). Pass-through of switcher PGM into shield IN is optional if you also need camera control passthrough — this sketch only overrides tally.
+1. Enable SDI Tally overlay.  
+2. Shield **SDI OUT** → last input (4 or 16).  
+3. Align camera numbers with `ADDR_MAP`.  
+4. No SDI into the shield is OK (shield can generate black + tally per BMD).
 
-## Verification (bench)
+## Verification
 
-1. Serial 115200: expect IP print and `Listening UDP 4490`.  
-2. From a PC on the LAN, send a known 18-byte TSL 3.1 packet (or use Nexus Force program on a mapped source).  
-3. Serial should log `TSL addr N → cam M pgm=1 pvw=0` (etc.).  
-4. MultiView last-input tally borders follow.  
-5. Stop sending: after `STALE_TIMEOUT_MS`, tallies clear.  
-6. Host parser tests (no hardware):  
-   `npx tsx hardware/bmd-tsl-tally/host-tests/tsl31_parse.test.mjs`
+1. Serial 115200: IP + `Listening UDP`.  
+2. Force program on a mapped Nexus source; Serial shows `pgm=1`.  
+3. Borders on MultiView (bench).  
+4. Stop updates for one address → that camera clears after `STALE_TIMEOUT_MS`.  
+5. Host tests (no hardware): `npm run test:bmd-tsl`
 
 ## Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| No Serial / no tally LED on shield | 12 V on BMD barrel; I²C address; `setOverride(true)` path |
-| DHCP fails | Cable, switch; try static IP |
-| Packets ignored | Nexus host/port; `FILTER_SRC_IP`; protocol 3.1 UDP; sendTally on |
-| Wrong window tallies | `ADDR_MAP` vs MultiView input order; pgm/pvw bits |
-| Tallies stick on | refresh from Nexus; reduce `STALE_TIMEOUT_MS` |
-| Compile finds stub only | Expected in CI; install official BMD library for hardware |
+| Compile mentions CI stub / `#error` | Install official library; do not use `ci/stub` for upload |
+| No tally on Multiview | 12 V on BMD; `setOverride(true)` path; SDI last input; sendTally |
+| DHCP loops | Cable; try static IP |
+| Wrong window | `ADDR_MAP` / pgm·pvw bits |
 
-## Firmware limitations
+## Limitations
 
-- TSL 3.1 only; TSL 5.0 ignored if received.  
-- Max 16 distinct camera IDs in the map table.  
-- Display text in TSL packets is ignored (tally bits only).  
-- No TLS/auth on UDP.  
-- CI compile uses API stub — **does not prove** I²C/SDI behaviour.
-
-## Network trust
-
-Treat the Arduino listen port like any tally GPI: restrict LAN access, filter source IP, and do not expose UDP 4490 to untrusted networks.
+- Prototype: physical stack unproven in this repo’s CI.  
+- TSL 3.1 only; ≤16 camera IDs; no auth.  
+- User firmware archive excludes the CI stub on purpose.

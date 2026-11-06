@@ -8,11 +8,13 @@
  * tally IN from a switcher, not for this bridge unless you set the OUT
  * device the same way.
  *
- * TSL 3.1 packet (Nexus encode31 / industry UMD 3.1):
+ * TSL 3.1 packet (Nexus encode31 in src/tsl/codec.ts):
  *   byte0 = 0x80 + address (0–126)
- *   byte1 = tally1..4 in bits 0..3, brightness in bits 4..5, bit7 must be 0
- *   byte2..17 = 16 ASCII display characters
- * Nexus OUT sets bit (pgmBit-1) for program and (pvwBit-1) for preview.
+ *   byte1 = tally1..4 in bits 0..3; brightness in bits 4..5 (ignored here);
+ *           bit7 must be 0 or the packet is rejected
+ *   byte2..17 = 16 ASCII display characters (ignored for tally)
+ * Nexus OUT sets bit (pgmBit-1) for program and (pvwBit-1) for preview
+ * (hub.ts sendDevice). Default Nexus OUT: pgmBit=1, pvwBit=2.
  */
 
 // ----- Network (W5500 Ethernet Shield 2 / compatible) -----

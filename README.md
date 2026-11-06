@@ -191,7 +191,7 @@ Older Carbonite / Carbonite MultiMedia / Ultra panel menus (no "TSL" setting on 
 1. Nexus: add a device, Direction **Out**, IP = Ultrix, protocol 5.0, port 4492 UDP / 5729 TCP (3.1: 4490 / 5727). Map index → destination for each PiP.
 2. Ultrix DashBoard: enable the TSL input and set each PiP's TSL ID to the mapped index; in UltriScape enable UMD text and tally on the PiPs.
 
-**Blackmagic MultiView tally (Arduino bridge):** Nexus cannot drive standalone MultiView tally over IP (SDI ancillary only). Use `hardware/bmd-tsl-tally/` — TSL 3.1 UDP out from Nexus → Uno + Ethernet (W5500) + Blackmagic 3G-SDI Shield → MultiView last SDI input. Setup guide: `hardware/bmd-tsl-tally/SETUP.md`. Hardware not verified in CI.
+**Blackmagic MultiView tally (Arduino bridge, prototype):** Nexus cannot drive standalone MultiView tally over IP (SDI ancillary only). Experimental sketch + guide in `hardware/bmd-tsl-tally/` (TSL 3.1 UDP → BMD 3G-SDI Shield). Pinout-checked parts list only; physical stack untested. Requires official `BMDSDIControl` to flash — see `SETUP.md` / `LIBRARY.md`.
 
 Not hardware tested yet; Carbonite name ports (5727 / 5728) are from Ross's manuals; Carbonite address offset (0- vs 1-based) should be checked with the Received table. Tally is not on Companion buttons by design.
 

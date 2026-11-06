@@ -1,10 +1,13 @@
-# Blackmagic TSL tally bridge (Arduino)
+# Blackmagic TSL tally bridge (Arduino) — prototype
 
-Firmware + setup guide for driving a **Blackmagic 3G-SDI Shield for Arduino** from **Nexus TSL 3.1 UDP** output (program/preview → MultiView SDI tally).
+Nexus **TSL 3.1 UDP** → **Blackmagic 3G-SDI Shield** program/preview tally for standalone MultiView (SDI last input).
 
-- **Guide:** [SETUP.md](./SETUP.md)
-- **Sketch:** [firmware/BMDTslTally/](./firmware/BMDTslTally/)
-- **Host parser tests:** [host-tests/](./host-tests/) (no hardware)
-- **Compile stub:** [vendor/BMDSDIControl/](./vendor/BMDSDIControl/) — replace with the official Blackmagic library for hardware
+| | |
+|---|---|
+| Guide | [SETUP.md](./SETUP.md) |
+| Library install | [LIBRARY.md](./LIBRARY.md) |
+| Sketch | [firmware/BMDTslTally/](./firmware/BMDTslTally/) |
+| Host tests | `npm run test:bmd-tsl` |
+| CI stub (not for flash) | [ci/](./ci/) |
 
-**Hardware not tested in CI.** See SETUP.md for BOM, wiring, Nexus config, and limitations.
+**Not ready-to-air.** Physical hardware untested. User archives exclude the CI stub. Flashable builds require official `BMDSDIControl` (see LIBRARY.md).
