@@ -17,7 +17,8 @@
     "e2e:ui": "npm run build:web && tsx scripts/e2e-ui.ts",
     "e2e:tsl": "npm run build:web && tsx scripts/e2e-tsl.ts",
     "tsl:sim": "tsx scripts/tsl-sim.ts",
-    "update": "git checkout -- package-lock.json && git pull --ff-only && npm ci && npm start"
+    "update": "git checkout -- package-lock.json && git pull --ff-only && npm ci && npm start",
+    "test:bmd-tsl": "tsx hardware/bmd-tsl-tally/host-tests/tsl31_parse.test.mjs"
   },
   "keywords": [],
   "author": "",
