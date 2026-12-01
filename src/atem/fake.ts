@@ -1,0 +1,82 @@
+// In-process fake ATEM for tests, screenshots and "Use built-in simulator". It implements the AtemLike surface with a
+// state shaped like atem-connection's for a 2 M/E Constellation HD: 20 SDI inputs, 12 aux, 2 multiviewers and Fairlight
+// audio routing. Audio routing ids follow what atem-connection / the Bitfocus Companion ATEM module use for this model
+// (source id << 16 | channel pair; inputs 1–20, mic 1301, TRS 1401, media players 2001+, talkback 2101/2102,
+// program 2301, mix-minus 2801+; outputs aux 2001+ with 8 channel pairs each). Not a protocol-level emulator.
+import { EventEmitter } from "node:events";
+import { audioId, type AtemLike, type AtemStateLite, type AudioRoutingOutputLite, type AudioRoutingSourceLite } from "./device.js";
+
+export interface FakeAtemOptions { inputs?: number; mes?: number; auxes?: number; audioRouting?: boolean; connectDelayMs?: number; failConnect?: boolean }
+
+export class FakeAtem extends EventEmitter implements AtemLike {
+  state: AtemStateLite | undefined;
+  calls: { fn: string; args: any[] }[] = [];
+  connected = false;
+  private built: AtemStateLite;
+  constructor(private o: FakeAtemOptions = {}) { super(); this.built = FakeAtem.build(o); }
+
+  static build(o: FakeAtemOptions = {}): AtemStateLite {
+    const nIn = o.inputs ?? 20, nMe = o.mes ?? 2, nAux = o.auxes ?? 12;
+    const allMe = (1 << nMe) - 1;
+    const inputs: AtemStateLite["inputs"] = {};
+    const add = (inputId: number, longName: string, shortName: string, sourceAvailability: number, meAvailability: number, internalPortType: number) => { inputs[inputId] = { inputId, longName, shortName, sourceAvailability, meAvailability, internalPortType }; };
+    add(0, "Black", "BLK", 0xff, allMe, 1);
+    for (let i = 1; i <= nIn; i++) add(i, i <= 8 ? `Camera ${i}` : `Input ${i}`, i <= 8 ? `CAM${i}` : `IN${i}`, 0xff, allMe, 0);
+    add(1000, "Color Bars", "BARS", 0xff, allMe, 2);
+    add(2001, "Color 1", "COL1", 0xff, allMe, 3); add(2002, "Color 2", "COL2", 0xff, allMe, 3);
+    add(3010, "Media Player 1", "MP1", 0xff, allMe, 4); add(3020, "Media Player 2", "MP2", 0xff, allMe, 4);
+    for (let m = 0; m < nMe; m++) { add(10010 + m * 10, `ME ${m + 1} Program`, `M${m + 1}PG`, 3, 0, 128); add(10011 + m * 10, `ME ${m + 1} Preview`, `M${m + 1}PV`, 3, 0, 129); }
+    for (let a = 1; a <= nAux; a++) add(8000 + a, `Aux ${a}`, `AUX${a}`, 2, 0, 131);
+    const mixEffects = Array.from({ length: nMe }, (_, index) => ({ index, programInput: 1 + index, previewInput: 2 + index, transitionPosition: { inTransition: false } }));
+    const auxilliaries = Array.from({ length: nAux }, (_, i) => (i === 0 ? 10010 : 1 + (i % nIn)));
+    const multiViewers = [0, 1].map((index) => ({ index, windows: Array.from({ length: 16 }, (_, w) => ({ windowIndex: w, source: w === 0 ? 10011 : w === 1 ? 10010 : (w - 1) })) }));
+    const st: AtemStateLite = { info: { model: 19, productIdentifier: "ATEM 2 M/E Constellation HD (simulator)", apiVersion: 0, capabilities: { mixEffects: nMe, auxilliaries: nAux } }, video: { mixEffects, auxilliaries }, inputs, settings: { multiViewers } };
+    if (o.audioRouting !== false) {
+      const sources: Record<number, AudioRoutingSourceLite> = {}, outputs: Record<number, AudioRoutingOutputLite> = {};
+      const src = (id: number, pair: number, name: string, ext: number, int: number) => { sources[audioId(id, pair)] = { audioSourceId: id, audioChannelPair: pair, externalPortType: ext, internalPortType: int, name }; };
+      src(0, 0, "No Audio", 256, 1);
+      for (let i = 1; i <= nIn; i++) { src(i, 0, `Input ${i}`, 1, 0); src(i, 1, `Input ${i}`, 1, 0); }
+      src(1301, 0, "Microphone", 32, 0); src(1401, 0, "TRS", 2048, 0);
+      src(2001, 0, "Media Player 1", 256, 5); src(2002, 0, "Media Player 2", 256, 5);
+      src(2101, 0, "Production Talkback", 256, 4); src(2102, 0, "Engineering Talkback", 256, 3);
+      src(2301, 0, "Program", 256, 6);
+      for (let m = 1; m <= nAux; m++) src(2800 + m, 0, `Mix Minus ${m}`, 256, 0);
+      for (let a = 1; a <= nAux; a++) for (let p = 0; p < 8; p++)
+        outputs[audioId(2000 + a, p)] = { audioOutputId: 2000 + a, audioChannelPair: p, externalPortType: 1, internalPortType: 10, name: `Aux ${a}`, sourceId: p === 0 ? audioId(2301, 0) : audioId(0, 0) };
+      st.fairlight = { audioRouting: { sources, outputs } };
+    }
+    return st;
+  }
+
+  private changed(path: string) { setImmediate(() => this.emit("stateChanged", this.state, [path])); }
+  private rec(fn: string, args: any[]) { this.calls.push({ fn, args }); if (!this.connected) throw new Error("not connected"); }
+
+  async connect(_address: string, _port?: number) {
+    if (this.o.failConnect) { setImmediate(() => this.emit("error", "simulated: no ATEM at this address")); return; }
+    setTimeout(() => { this.state = this.built; this.connected = true; this.emit("connected"); }, this.o.connectDelayMs ?? 5);
+  }
+  async disconnect() { if (this.connected) { this.connected = false; this.emit("disconnected"); } }
+  async destroy() { this.connected = false; }
+  /** simulate a dropped connection (atem-connection then reconnects on its own) */
+  drop() { this.connected = false; this.emit("disconnected"); }
+  reconnect() { this.connected = true; this.emit("connected"); }
+
+  async changeProgramInput(input: number, me = 0) { this.rec("changeProgramInput", [input, me]); this.state!.video.mixEffects[me]!.programInput = input; this.changed(`video.mixEffects.${me}.programInput`); }
+  async changePreviewInput(input: number, me = 0) { this.rec("changePreviewInput", [input, me]); this.state!.video.mixEffects[me]!.previewInput = input; this.changed(`video.mixEffects.${me}.previewInput`); }
+  async cut(me = 0) { this.rec("cut", [me]); const m = this.state!.video.mixEffects[me]!; [m.programInput, m.previewInput] = [m.previewInput, m.programInput]; this.changed(`video.mixEffects.${me}`); }
+  async autoTransition(me = 0) { this.rec("autoTransition", [me]); await this.cut(me); this.calls.pop(); }
+  async setAuxSource(source: number, bus = 0) { this.rec("setAuxSource", [source, bus]); this.state!.video.auxilliaries[bus] = source; this.changed(`video.auxilliaries.${bus}`); }
+  async setMultiViewerWindowSource(source: number, mv = 0, window = 0) { this.rec("setMultiViewerWindowSource", [source, mv, window]); this.state!.settings.multiViewers[mv]!.windows[window]!.source = source; this.changed(`settings.multiViewers.${mv}.windows.${window}`); }
+  async setFairlightAudioRoutingOutputProperties(outputId: number, props: { sourceId?: number; name?: string }) {
+    this.rec("setFairlightAudioRoutingOutputProperties", [outputId, props]);
+    const o = this.state!.fairlight?.audioRouting?.outputs[outputId]; if (!o) return;
+    if (props.sourceId !== undefined) o.sourceId = props.sourceId; if (props.name !== undefined) o.name = props.name;
+    this.changed(`fairlight.audioRouting.outputs.${outputId}`);
+  }
+  async setFairlightAudioRoutingSourceProperties(sourceId: number, props: { name?: string }) {
+    this.rec("setFairlightAudioRoutingSourceProperties", [sourceId, props]);
+    const s = this.state!.fairlight?.audioRouting?.sources[sourceId]; if (s && props.name !== undefined) s.name = props.name;
+    this.changed(`fairlight.audioRouting.sources.${sourceId}`);
+  }
+  async saveStartupState() { this.rec("saveStartupState", []); }
+}

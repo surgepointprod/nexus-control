@@ -2,6 +2,7 @@ declare const __APP_VERSION__: string;
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { api, token, setToken } from "./api";
 import { SpreadGrid, CellView, GridCol, ck } from "./SpreadGrid";
+import { BmdDevicesPage, VideohubPage, AtemPage } from "./Bmd";
 import { badgeKind, Col, Entry, planTakes, resolveName, reverseName, parseConfigCell, resolvePort, levelRanges } from "./routing";
 type State = any;
 
@@ -68,7 +69,7 @@ function useFlash() {
   return [errors, flash] as const;
 }
 
-type Tab = "grid" | "tally" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn" | "tsl" | "tokens";
+type Tab = "grid" | "tally" | "vh" | "atem" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn" | "tsl" | "bmd" | "tokens";
 
 function Main() {
   const [srvVer, setSrvVer] = useState("");
@@ -145,6 +146,8 @@ function Main() {
           <div className="navlist">
             {T("grid", "Routing")}
             {T("tally", "Tally")}
+            {T("vh", `Videohub${(state.bmd ?? []).some((d: any) => d.kind === "videohub") ? ` (${state.bmd.filter((d: any) => d.kind === "videohub").length})` : ""}`)}
+            {T("atem", `ATEM${(state.bmd ?? []).some((d: any) => d.kind === "atem") ? ` (${state.bmd.filter((d: any) => d.kind === "atem").length})` : ""}`)}
             <div className="navhead">Configuration</div>
       {T("sources", `Sources (${state.vsources.filter((v: any) => v.kind !== "virtual" && v.kind !== "bus").length})`)}
       {T("dests", `Destinations (${state.vdests.length})`)}
@@ -153,6 +156,7 @@ function Main() {
       {T("size", "Router size")}
       {T("conn", "Router connection")}
       {T("tsl", `TSL devices (${state.tsl?.length ?? 0})`)}
+      {T("bmd", `Blackmagic devices (${state.bmd?.length ?? 0})`)}
       {T("tokens", "API tokens")}
           </div>
           <label className={`toggle ${direct ? "direct-on" : ""}`} title="Off: typing queues routes and TAKE fires them. On: Enter routes immediately."><input type="checkbox" data-testid="direct-toggle" checked={direct} onChange={(e) => { setDirect(e.target.checked); setPresets(new Map()); }} /> Direct routing</label>
@@ -176,13 +180,16 @@ function Main() {
       </div>
       <main>
       {state.notices?.length > 0 && !noticeOff && <div className="notice" data-testid="migration-notice"><b>Database migrated to one Ultrix ID per source/destination:</b><ul>{state.notices.map((n: string, i: number) => <li key={i}>{n}</li>)}</ul><button onClick={() => setNoticeOff(true)}>Dismiss</button></div>}
-      <div className={["size", "conn", "tokens", "tsl", "tally"].includes(tab) ? "page-scroll" : "grid"} data-testid="content-scroll">{tab === "grid"
+      <div className={["size", "conn", "tokens", "tsl", "tally", "vh", "atem", "bmd"].includes(tab) ? "page-scroll" : "grid"} data-testid="content-scroll">{tab === "grid"
         ? (state.vdests.length ? <RoutingGrid state={state} destQ={destQ} onEntries={onEntries} errors={errors} presets={presetView} />
           : <div className="cfg-note" style={{ padding: 20 }}>No destinations yet. Build them under <b>Configuration → Destinations</b> (or import a CSV / generate 1:1).</div>)
         : tab === "size" ? <SizePage state={state} setMsg={setMsg} />
         : tab === "conn" ? <ConnPage state={state} setMsg={setMsg} />
         : tab === "tokens" ? <TokensPage setMsg={setMsg} />
         : tab === "tsl" ? <TslPage state={state} setMsg={setMsg} />
+        : tab === "bmd" ? <BmdDevicesPage state={state} setMsg={setMsg} />
+        : tab === "vh" ? <VideohubPage state={state} setMsg={setMsg} direct={direct} />
+        : tab === "atem" ? <AtemPage state={state} setMsg={setMsg} direct={direct} />
         : tab === "tally" ? <TallyPage state={state} setMsg={setMsg} />
         : tab === "subs" ? <SubsGrid state={state} setMsg={setMsg} errors={errors} flash={flash} />
         : <CfgGrid key={tab} kind={tab} state={state} setMsg={setMsg} errors={errors} flash={flash} />}</div>
