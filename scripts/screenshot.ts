@@ -47,6 +47,26 @@ try {
     await page.click(`[data-testid=tab-${tab}]`); await page.waitForTimeout(500);
     await page.screenshot({ path: `docs/screenshot-${file}.png` });
   }
+  // Blackmagic Videohub + ATEM (built-in simulators)
+  const vhd = await s.call("POST", "/api/bmd/devices", { kind: "videohub", name: "Smart Videohub", simulator: true });
+  const atd = await s.call("POST", "/api/bmd/devices", { kind: "atem", name: "Constellation 2ME", simulator: true });
+  await waitFor(async () => { const b = (await s.call("GET", "/api/state")).bmd; return b.every((d: any) => d.videohub?.synced || d.atem); });
+  for (const [i, l] of ["CAM 1", "CAM 2", "CAM 3", "CAM 4", "JIB", "STEADI", "GFX 1", "GFX 2", "PLAYBACK", "PGM"].entries()) await s.call("PUT", `/api/bmd/videohub/${vhd.id}/label`, { kind: "input", index: i, label: l });
+  for (const [i, l] of ["PROJ L", "PROJ R", "CONF MON", "REC 1", "REC 2", "STREAM", "LED WALL", "FOH MON"].entries()) await s.call("PUT", `/api/bmd/videohub/${vhd.id}/label`, { kind: "output", index: i, label: l });
+  await s.call("POST", `/api/bmd/videohub/${vhd.id}/route`, { routes: [{ output: 0, input: 9 }, { output: 1, input: 9 }, { output: 2, input: 6 }, { output: 3, input: 0 }, { output: 4, input: 1 }, { output: 5, input: 9 }, { output: 6, input: 7 }] });
+  await s.call("PUT", `/api/bmd/videohub/${vhd.id}/lock`, { output: 5, mode: "lock" });
+  const A = (o: number, p: number) => o * 65536 + p;
+  await s.call("POST", `/api/bmd/atem/${atd.id}/audio-route`, { routes: [{ output: A(2001, 1), source: A(1, 0) }, { output: A(2002, 0), source: A(2, 0) }, { output: A(2002, 1), source: A(2, 1) }, { output: A(2003, 0), source: A(1301, 0) }, { output: A(2004, 0), source: A(2801, 0) }] });
+  await s.call("POST", `/api/bmd/atem/${atd.id}/audio-presets`, { name: "Show A" });
+  await new Promise((r) => setTimeout(r, 300));
+  const shot = async (tab: string, file: string, prep?: () => Promise<void>) => { await page.click(`[data-testid=tab-${tab}]`); if (prep) await prep(); await page.waitForTimeout(400); await page.screenshot({ path: `docs/screenshot-${file}.png` }); };
+  await shot("bmd", "bmd-devices", async () => { await page.click("[data-testid=bmd-edit-Constellation\\ 2ME]"); });
+  await shot("vh", "videohub", async () => { await page.click("[data-testid=vh-view-list]"); await page.selectOption("[data-testid=vh-src-8]", "4"); });
+  await shot("vh", "videohub-matrix", async () => { await page.click("[data-testid=vh-view-matrix]"); });
+  await page.click("[data-testid=vh-view-list]");
+  await shot("atem", "atem", async () => { await page.click("[data-testid=atem-tab-switcher]"); });
+  await shot("atem", "atem-audio", async () => { await page.click("[data-testid=atem-tab-audio]"); await page.selectOption("[data-testid='audio-Aux 5-1/2']", String(A(5, 0))); });
+  await page.click("[data-testid=atem-tab-switcher]");
   await browser.close();
-  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection}.png");
+  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection,bmd-devices,videohub,videohub-matrix,atem,atem-audio}.png");
 } finally { await s.stop(); }

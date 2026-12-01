@@ -39,7 +39,7 @@ aside{width:300px;border-left:1px solid #333;padding:8px;overflow:auto;font-size
 .xc.nolvl{background:repeating-linear-gradient(135deg,#1a1c20,#1a1c20 4px,#202329 4px,#202329 8px) !important;color:#555}
 .xc.namecol{font-weight:600;color:#e6e6e6}
 .cfg-size{display:flex;gap:16px;align-items:end;padding:16px;flex-wrap:wrap} .cfg-size label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:#aaa}
-.cfg-size input{width:90px} .cfg-note{padding:0 16px;color:#999;font-size:12px;max-width:900px;line-height:1.5}
+.cfg-size label.toggle{flex-direction:row;align-items:center;gap:6px;font-size:12px;color:#ddd} .cfg-size input{width:90px} .cfg-note{padding:0 16px;color:#999;font-size:12px;max-width:900px;line-height:1.5}
 .srv-down{background:#8a2a2a;color:#fff;padding:8px 14px;font-size:13px}
 
 .toggle.direct-on{color:#ffb84d;font-weight:600}
@@ -108,3 +108,35 @@ main{flex:1 1 0;min-height:0;overflow:hidden}
 .grid{min-height:0}
 .page-scroll{flex:1 1 0;min-width:0;min-height:0;overflow-y:auto;overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .credit .ver{opacity:.6;margin-top:2px}.credit .stale{color:#f5a623;opacity:1}
+
+/* Blackmagic Videohub / ATEM */
+.bmd-head{display:flex;gap:8px;align-items:center;margin-bottom:8px;font-size:14px}.bmd-head .muted{opacity:.6;font-size:12px}
+.bmd-tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px}.bmd-tools .sep{width:12px}
+.seg{display:inline-flex}.seg button{border-radius:0;margin-left:-1px}.seg button:first-child{border-radius:4px 0 0 4px;margin-left:0}.seg button:last-child{border-radius:0 4px 4px 0}
+.direct-badge{color:#ff7b6b;font-weight:600;font-size:11px;letter-spacing:.05em}
+tr.queued td,td.queued{background:#6b5a0060}
+.lockbtn.lk-O{background:#7a2828;border-color:#b04040}.lockbtn.lk-L{background:#5a3a00;border-color:#a07020}
+.vh-list select{min-width:220px}
+.xy-wrap{overflow:auto;max-width:100%;border:1px solid #2a2e35}
+table.xy{border-collapse:collapse;font-size:11px}
+table.xy th,table.xy td{border:1px solid #23272e}
+table.xy th.corner{position:sticky;left:0;top:0;z-index:3;background:#1d2026;min-width:150px;text-align:left;padding:4px}
+table.xy th.xin{position:sticky;top:0;z-index:2;background:#1d2026;height:110px;width:22px;min-width:22px;vertical-align:bottom;padding:4px 0}
+table.xy th.xin span{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;max-height:104px;overflow:hidden;display:inline-block}
+table.xy th.xout{position:sticky;left:0;z-index:1;background:#1d2026;text-align:left;white-space:nowrap;padding:2px 6px;font-weight:400;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+table.xy th.xout .lk{color:#ff8b8b;font-style:normal}
+table.xy td{width:22px;height:20px;text-align:center;cursor:pointer}table.xy td:hover{background:#2d6cdf40}
+table.xy tr:hover th.xout{background:#24324a}table.xy td.locked{cursor:not-allowed;background:#3a1d1d55}
+table.xy td.on .dot,table.xy td .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#3ddc84}
+table.xy td .dot.q{background:#e6c34a}
+.vh-labels{display:flex;gap:32px;flex-wrap:wrap;align-items:flex-start}.vh-labels h4{margin:4px 0}
+.me{border:1px solid #2a2e35;border-radius:4px;padding:8px;margin-bottom:10px}.me h4{margin:0 0 6px;font-weight:600}.me h4 .muted{font-weight:400;opacity:.6;margin-left:8px}
+.busrow{display:flex;flex-wrap:wrap;gap:3px;align-items:center;margin:3px 0}.buslbl{width:64px;font-size:11px;color:#aaa}
+.busrow button{min-width:56px;padding:6px 4px;font-family:var(--mono-font);font-size:11px}
+.busrow button.on.program{background:#b3261e;border-color:#e5322d;color:#fff}.busrow button.on.preview{background:#1e8a35;border-color:#2fbf4a;color:#fff}
+.atem-aux{display:flex;gap:32px;flex-wrap:wrap;align-items:flex-start}.atem-aux h4{margin:4px 0}
+.mvgrid{display:grid;grid-template-columns:repeat(4,minmax(150px,1fr));gap:6px}.mvgrid label{display:flex;flex-direction:column;gap:2px;font-size:11px}
+.audio-grid select{max-width:150px;font-size:12px}.audio-grid td,.audio-grid th{white-space:nowrap}
+.preset-chip{display:inline-flex}.preset-chip button:first-child{border-radius:4px 0 0 4px}.preset-chip button:last-child{border-radius:0 4px 4px 0;margin-left:-1px;padding:4px 6px}
+.xml-grid input{font-family:var(--mono-font);font-size:12px}.xml-live{display:block;font-size:10px;color:#7fb3ff}
+.cfg-size label.toggle input{width:auto}

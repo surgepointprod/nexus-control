@@ -9,6 +9,9 @@ import { Swp08Driver } from "../swp08/driver.js";
 import { UltrixSimulator } from "../sim/simulator.js";
 import { Auth } from "./auth.js";
 import { TslHub } from "../tsl/hub.js";
+import { BmdHub } from "../bmd/hub.js";
+import type { AtemLike } from "../atem/device.js";
+import { summarize, applyEdits, extractSections } from "../atem/xml.js";
 import { importCsv, importRows, applyRows, toCsv, Kind, subsToCsv, importSubs, importSubsCsv } from "../engine/csv.js";
 
 export interface AppConfig {
@@ -19,6 +22,10 @@ export interface AppConfig {
   useSimulator?: boolean; simPort?: number;
   /** WebSocket keep-alive interval (default 15000 ms) */
   wsPingMs?: number;
+  /** ATEM connection factory (tests inject a fake; default = atem-connection) */
+  atemFactory?: () => AtemLike;
+  /** Videohub driver timing (tests) */
+  videohub?: { reconnectMinMs?: number; pingMs?: number; ackTimeoutMs?: number };
 }
 const VERSION: string = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
 export interface ConnSettings { host: string; port: number; matrixModeSwap: boolean; debugFrames: boolean; useSimulator: boolean }
@@ -43,6 +50,7 @@ export async function buildApp(cfg: AppConfig) {
   const driver = new Swp08Driver({ host: conn.host, port: conn.port, levels: cfg.levels, matrixModeSwap: conn.matrixModeSwap, debugFrames: conn.debugFrames, dumpWaitMs: cfg.dumpWaitMs });
   const engine = new Engine(store, driver, { sources: cfg.sources, dests: cfg.dests, levels: cfg.levels });
   const tsl = new TslHub(engine, store);
+  const bmd = new BmdHub(store, { atemFactory: cfg.atemFactory, videohub: cfg.videohub, log: (a, act, d) => engine.log(a, act, d) });
   const auth = new Auth(store); auth.ensureUser(cfg.user, cfg.password);
   driver.on("state", (up) => engine.setRouterUp(up));
   driver.on("status", () => engine.emit("change", { type: "connstatus" }));
@@ -70,7 +78,7 @@ export async function buildApp(cfg: AppConfig) {
 
   app.get("/api/health", async () => ({ ok: true, routerUp: engine.routerUp }));
   /** For clients (Companion) to check compatibility before logging in. `api` bumps on breaking changes. */
-  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing", "tsl", "umd"] }));
+  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing", "tsl", "umd", "videohub", "atem", "atemAudioRouting"] }));
   // named, revocable API tokens (Configuration → API tokens); the secret is shown once on create
   app.get("/api/tokens", async () => auth.listApiTokens());
   app.post("/api/tokens", async (req) => { const t = auth.createApiToken(String((req.body as any)?.name ?? ""), user(req).split(":")[0]); engine.log(user(req), "token.create", { name: t.name }); return t; });
@@ -84,7 +92,7 @@ export async function buildApp(cfg: AppConfig) {
   app.post("/api/logout", async (req) => { auth.logout(bearer(req.headers.authorization)!); return { ok: true }; });
   app.get("/api/state", async () => (fullState()));
   app.get("/api/debug/frames", async () => ({ enabled: conn.debugFrames, frames: driver.frameLog }));
-  const fullState = () => ({ ...engine.snapshot(), ...tsl.snapshot(), driver: driver.stats, connection: connStatus() });
+  const fullState = () => ({ ...engine.snapshot(), ...tsl.snapshot(), ...bmd.snapshot(), driver: driver.stats, connection: connStatus() });
   const connStatus = () => ({ settings: conn, connected: driver.up, target: { host: driver.target.host, port: driver.target.port }, simulator: sim ? { port: simPort } : null, ...driver.status });
   app.get("/api/config/connection", async () => connStatus());
   app.put("/api/config/connection", async (req) => {
@@ -206,6 +214,52 @@ export async function buildApp(cfg: AppConfig) {
     const b = req.body as any; const owner = (req as any).user + (b?.panel ? `@${String(b.panel).slice(0, 40)}` : "");
     engine.setLock(+(req.params as any).dest, b?.mode === "lock" || b?.mode === "protect" ? b.mode : null, owner); return { ok: true };
   });
+  // ---------- Blackmagic Videohub / ATEM ----------
+  const num = (v: any, what: string) => { const n = Number(v); if (v === undefined || v === null || v === "" || !Number.isInteger(n)) throw new Error(`${what} must be a whole number`); return n; };
+  app.get("/api/bmd/devices", async () => bmd.snapshot().bmd);
+  app.post("/api/bmd/devices", async (req) => bmd.create(req.body ?? {}, user(req)));
+  app.put("/api/bmd/devices/:id", async (req) => bmd.update(id(req), req.body ?? {}, user(req)));
+  app.delete("/api/bmd/devices/:id", async (req) => { await bmd.remove(id(req), user(req)); return { ok: true }; });
+  app.post("/api/bmd/devices/:id/reconnect", async (req) => { await bmd.reconnect(id(req)); return { ok: true }; });
+  // Videohub: ports are 0-based in the API (as in the Videohub protocol); the UI shows them 1-based
+  app.post("/api/bmd/videohub/:id/route", async (req) => {
+    const { d, vh } = bmd.videohub(id(req)); const b = (req.body ?? {}) as any;
+    const xs = (Array.isArray(b.routes) ? b.routes : [b]).map((x: any) => ({ output: num(x.output, "output"), input: num(x.input, "input") }));
+    await vh.routeMany(xs); engine.log(user(req), "videohub.route", { device: d.name, routes: xs }); return { ok: true, routed: xs.length };
+  });
+  app.put("/api/bmd/videohub/:id/label", async (req) => {
+    const { d, vh } = bmd.videohub(id(req)); const b = (req.body ?? {}) as any;
+    if (b.kind !== "input" && b.kind !== "output") throw new Error("kind must be input or output");
+    await vh.setLabel(b.kind, num(b.index, "index"), String(b.label ?? "")); engine.log(user(req), "videohub.label", { device: d.name, kind: b.kind, index: b.index, label: b.label }); return { ok: true };
+  });
+  app.put("/api/bmd/videohub/:id/lock", async (req) => {
+    const { d, vh } = bmd.videohub(id(req)); const b = (req.body ?? {}) as any;
+    if (!["lock", "unlock", "force"].includes(b.mode)) throw new Error("mode must be lock, unlock or force");
+    await vh.setLock(num(b.output, "output"), b.mode); engine.log(user(req), "videohub.lock", { device: d.name, output: b.output, mode: b.mode }); return { ok: true };
+  });
+  // ATEM
+  const atemAct = (path: string, fn: (a: any, b: any) => Promise<unknown>) => app.post(`/api/bmd/atem/:id/${path}`, async (req) => {
+    const { d, a } = bmd.atem(id(req)); const b = (req.body ?? {}) as any; const r = await fn(a, b);
+    engine.log(user(req), `atem.${path}`, { device: d.name, ...b }); return r ?? { ok: true };
+  });
+  atemAct("program", (a, b) => a.program(num(b.me ?? 0, "me"), num(b.input, "input")));
+  atemAct("preview", (a, b) => a.preview(num(b.me ?? 0, "me"), num(b.input, "input")));
+  atemAct("cut", (a, b) => a.cut(num(b.me ?? 0, "me")));
+  atemAct("auto", (a, b) => a.auto(num(b.me ?? 0, "me")));
+  atemAct("aux", (a, b) => a.aux(num(b.aux, "aux"), num(b.input, "input")));
+  atemAct("multiview", (a, b) => a.multiview(num(b.mv, "mv"), num(b.window, "window"), num(b.input, "input")));
+  atemAct("audio-route", (a, b) => a.audioRouteMany((Array.isArray(b.routes) ? b.routes : [b]).map((x: any) => ({ output: num(x.output, "output"), source: num(x.source, "source") }))));
+  atemAct("audio-output-name", (a, b) => a.audioOutputName(num(b.output, "output"), String(b.name ?? "")));
+  atemAct("save-startup", (a) => a.saveStartup());
+  app.post("/api/bmd/atem/:id/audio-presets", async (req) => bmd.savePreset(id(req), String((req.body as any)?.name ?? ""), user(req)));
+  app.post("/api/bmd/audio-presets/:id/recall", async (req) => bmd.recallPreset(id(req), user(req)));
+  app.delete("/api/bmd/audio-presets/:id", async (req) => { bmd.deletePreset(id(req), user(req)); return { ok: true }; });
+  // ATEM Software Control XML: stateless — the browser keeps the file, the server parses / edits / extracts
+  const XML_LIMIT = { bodyLimit: 64 * 1024 * 1024 };
+  app.post("/api/bmd/atem-xml/parse", XML_LIMIT, async (req) => { const b = (req.body ?? {}) as any; return summarize(String(b.xml ?? ""), b.path ? String(b.path) : undefined); });
+  app.post("/api/bmd/atem-xml/apply", XML_LIMIT, async (req) => { const b = (req.body ?? {}) as any; return applyEdits(String(b.xml ?? ""), Array.isArray(b.edits) ? b.edits : []); });
+  app.post("/api/bmd/atem-xml/extract", XML_LIMIT, async (req) => { const b = (req.body ?? {}) as any; return { xml: extractSections(String(b.xml ?? ""), (b.elements ?? []).map(Number)) }; });
+
   app.put("/api/policy", async (req) => { const p = (req.body as any)?.policy; if (!["flag", "follow", "reassert"].includes(p)) throw new Error("bad policy"); engine.setPolicy(p); return { ok: true }; });
 
   if (cfg.webDist && !fs.existsSync(path.join(cfg.webDist, "index.html"))) {
@@ -236,20 +290,24 @@ export async function buildApp(cfg: AppConfig) {
   const pinger = setInterval(() => { for (const c of wss.clients as Set<any>) { if (!c.alive) { c.terminate(); continue; } c.alive = false; try { c.ping(); } catch { /* closed */ } } }, cfg.wsPingMs ?? 15000);
   pinger.unref();
   let snapTimer: NodeJS.Timeout | undefined;
-  engine.on("change", (ev) => {
-    const msg = JSON.stringify({ type: "event", event: ev });
-    for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(msg);
+  const scheduleSnap = () => {
     if (!snapTimer) snapTimer = setTimeout(() => {
       snapTimer = undefined;
       const s = JSON.stringify({ type: "snapshot", state: fullState() });
       for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(s);
     }, 50);
+  };
+  engine.on("change", (ev) => {
+    const msg = JSON.stringify({ type: "event", event: ev });
+    for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(msg);
+    scheduleSnap();
   });
+  bmd.on("change", scheduleSnap);
 
   return {
     app, engine, driver, store, auth, get sim() { return sim; },
-    tsl,
-    async start() { tsl.start(); await ensureSim(conn.useSimulator); driver.reconfigure(target()); await app.listen({ port: cfg.httpPort, host: cfg.host ?? "127.0.0.1" }); return (app.server.address() as any).port as number; },
-    async stop() { await tsl.stop(); clearInterval(pinger); driver.stop(); await ensureSim(false); for (const c of wss.clients) c.terminate(); await app.close(); store.flush(); },
+    tsl, bmd,
+    async start() { tsl.start(); await bmd.start(); await ensureSim(conn.useSimulator); driver.reconfigure(target()); await app.listen({ port: cfg.httpPort, host: cfg.host ?? "127.0.0.1" }); return (app.server.address() as any).port as number; },
+    async stop() { await tsl.stop(); await bmd.stop(); clearInterval(pinger); driver.stop(); await ensureSim(false); for (const c of wss.clients) c.terminate(); await app.close(); store.flush(); },
   };
 }
