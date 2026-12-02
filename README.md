@@ -61,7 +61,7 @@ npm test            # vitest: codec, engine, driver↔simulator over TCP
 npm run typecheck
 npm run e2e         # full stack: REST/WS → engine → driver → TCP → simulator (300×300×17)
 npm run e2e:ui      # headless Chromium: routing grid (skipped levels, unmapped tally, fill-down, paste, pending, locks), config grids (Excel paste, CSV import/export), router size
-npm run e2e:bmd     # headless Chromium: Videohub (TCP protocol simulator) + ATEM (simulator) pages, audio routing, presets, XML editor
+npm run e2e:bmd     # headless Chromium: Videohub (TCP protocol simulator) + ATEM (simulator) pages, audio routing (grid / crosspoint / bulk), presets, record to macro, XML audio mapping editor
 npm run screenshot  # headless Chromium → docs/screenshot-*.png
 ```
 
@@ -229,18 +229,32 @@ Control uses [`atem-connection`](https://github.com/Sofie-Automation/sofie-atem-
 ![atem audio routing](docs/screenshot-atem-audio.png)
 
 Constellation HD / 4K / 8K and Television Studio HD8 / 4K8 class switchers have an internal audio router: every output channel pair (each aux SDI output carries 8 embedded pairs, 1/2 … 15/16; MADI outputs on the models that have MADI) takes any audio source pair (SDI input pairs, MADI, mic / TRS, media players, talkback, program, mix-minus …). ATEM Software Control has no screen for it, which is why people edit the XML. **It can be set live over the ATEM protocol**: the switcher announces its routable sources and outputs (`ARSP` / `AROP`) and accepts route and name changes (`AROC` / `ARSC`). atem-connection has implemented this since v3.3.0 (PR [#146](https://github.com/Sofie-Automation/sofie-atem-connection/pull/146), tested by its author on a TVS HD8), and the Bitfocus Companion ATEM module uses the same commands for its Constellation audio routing actions. So **no XML is needed for live routing**.
-- The grid has one row per audio output and one column per channel pair. Pick a source per cell, then **TAKE** (or route immediately with Direct routing). The source and output lists come from the switcher, so the grid matches the model.
+- **Grid:** one row per audio output, one column per channel pair. Pick a source per cell, then **TAKE** (or route immediately with Direct routing). The source and output lists come from the switcher, so the grid matches the model. **All / Aux / MADI** filters the outputs by type.
+- **Crosspoint:** pick one output. Sources run down the side and its channel pairs run across, so you click a dot to route a source to a pair.
+- **Bulk:** put one source on every pair of an output, on one pair across every listed output, or on every pair of every listed output. **Embed a source's pairs 1:1** routes e.g. Input 9 ch 1/2 … 15/16 onto Aux 9 ch 1/2 … 15/16 in one go.
+- **Changes:** everything waiting for TAKE, as old → new.
 - **Presets:** **Store preset** saves the current routing of every output in Nexus Control. Clicking a preset recalls it and sends only the routes that differ.
+- **Record to macro…:** pick a macro slot and a name, then choose the current routing or a stored preset. Nexus Control starts macro recording on the switcher, sends one route command per channel pair (all of them, including ones already in place), then stops recording. Running that macro later (from the ATEM panel, ATEM Software Control or Companion) restores the routing without Nexus Control. MixEffect recommends the same approach. A used slot needs **replace** ticked.
 - Models that don't report audio routing (older ATEMs, older firmware) show a message instead of the grid.
-- Users report that routing a different *video* source to an aux can put that aux's audio back to its default routing. Recall a preset afterwards if that happens.
+- Users report that routing a different *video* source to an aux can put that aux's audio back to its default routing. Recall a preset or run the macro afterwards if that happens.
+
+**MADI and per-SDI-output routing.** Each aux (SDI) output has its own 8 embedded pairs, and each pair can take any source the switcher lists, including MADI input pairs (ids 1501+). That covers "different MADI per SDI output". Over the protocol, MADI is just another source id and no special command is involved. A published Constellation 8K audio-mapping XML ([tools.byjeppesen.dk/atemaudio](https://tools.byjeppesen.dk/atemaudio)) uses exactly the same ids as the protocol. Its output list is `MADI1 1…32` (1000+n) plus `Aux1…24 × 8 pairs` (2001+), and its source list includes `MADI 1…32` (1501+), so the file and the live router describe the same table. Whether a real switcher accepts a MADI source on an aux pair live has **not been tested on hardware** (see the checklist below). If it refuses, the XML tab can still set it.
 
 #### ATEM XML file (offline)
 
-**File → Save As** in ATEM Software Control writes the switcher setup as XML, and **File → Restore** loads one back. The XML tab opens such a file, finds the audio routing section, lets you edit its values in a table, and downloads either:
-- **Download edited XML:** the whole file with your edits. Every other byte is unchanged, because only the edited attribute values are rewritten.
-- **Download section only:** just that section inside its parent elements. Blackmagic's forum advice is to restore a small XML like this while recording a macro, to get a macro that applies only that routing. This is untested by us; try it on a switcher that isn't on air first.
+![atem xml audio mapping](docs/screenshot-atem-xml-mapping.png)
 
-**Limit:** no public sample of a Constellation XML with audio routing could be verified, so the element names are not hard-coded. The section is detected in your file (an element named `…Routing…` inside something audio / Fairlight / MADI). If that finds the wrong section or nothing, type or pick the element path in **Section**. When an ATEM is connected, numbers in the file that match its live audio ids (`id << 16 | channel pair`) are labelled with the live source / output names.
+**File → Save As** in ATEM Software Control writes the switcher setup as XML, and **File → Restore** loads one back.
+
+When the file has an audio mapping (elements carrying `id` + `sourceId`, as in `Profile/AudioMapping/AudioOutputs/Output`, with `AudioSources/Source` next to them), the XML tab shows it with the same **Grid / Crosspoint / Bulk / Changes** views as the live tab.
+- **XML only:** when an ATEM is connected, any output or source pair it does not list over the protocol is outlined and counted as *XML only*. Everything else can also be routed live.
+- **Copy live routing in** copies the switcher's current routing into the file. **Send to (switcher)** routes the switcher live to match the file and skips XML-only pairs.
+- **Presets:** **Store preset** saves the file's routing as a library preset. Any preset (library or switcher) can be loaded into a file. Live and XML presets share ids, so a preset made from a file can be recorded into a macro, and the reverse also works.
+- **Download edited XML:** the whole file with only the changed `sourceId` values rewritten. Every other byte stays the same.
+- **Download audio mapping only:** just the mapping inside its `Profile` wrapper, e.g. to restore while recording a macro (Blackmagic forum advice; untested by us).
+- **Raw elements** switches to the generic editor (any attribute of any element, or a section picked by element path) for files without that structure.
+
+**Limit:** the element names come from a third-party published Constellation 8K sample, not from Blackmagic documentation. Detection uses the attribute shape (`id` + `sourceId`), not the names. Restore an edited file to a switcher that isn't on air first.
 
 ### API
 
@@ -249,15 +263,27 @@ Ports, M/Es, aux and windows are 0-based. Audio ids are atem-connection's full i
 `POST /api/bmd/videohub/:id/route {output, input}` or `{routes:[…]}` · `PUT /api/bmd/videohub/:id/label {kind:'input'|'output', index, label}` · `PUT /api/bmd/videohub/:id/lock {output, mode:'lock'|'unlock'|'force'}` ·
 `POST /api/bmd/atem/:id/{program|preview} {me, input}` · `POST /api/bmd/atem/:id/{cut|auto} {me}` · `POST /api/bmd/atem/:id/aux {aux, input}` · `POST /api/bmd/atem/:id/multiview {mv, window, input}` ·
 `POST /api/bmd/atem/:id/audio-route {output, source}` or `{routes:[…]}` · `POST /api/bmd/atem/:id/audio-output-name {output, name}` · `POST /api/bmd/atem/:id/save-startup` ·
-`POST /api/bmd/atem/:id/audio-presets {name}` · `POST /api/bmd/audio-presets/:id/recall` · `DELETE /api/bmd/audio-presets/:id` ·
-`POST /api/bmd/atem-xml/parse {xml, path?}` · `POST /api/bmd/atem-xml/apply {xml, edits:[{el, attr, value, tag?}]}` · `POST /api/bmd/atem-xml/extract {xml, elements:[el]}`.
+`POST /api/bmd/atem/:id/audio-presets {name, routes?}` · `POST /api/bmd/audio-presets {name, routes}` (library) · `GET /api/bmd/audio-presets/:id` · `POST /api/bmd/audio-presets/:id/recall` · `DELETE /api/bmd/audio-presets/:id` ·
+`POST /api/bmd/atem/:id/audio-macro {index, name, preset?, overwrite?}` (record routing into macro `index`, 0-based) ·
+`POST /api/bmd/atem-xml/parse {xml, path?}` (includes `mapping`) · `POST /api/bmd/atem-xml/routes {xml, routes:{outputId: sourceId}}` · `POST /api/bmd/atem-xml/apply {xml, edits:[{el, attr, value, tag?}]}` · `POST /api/bmd/atem-xml/extract {xml, elements:[el]}`.
 Live device state is in `GET /api/state` / the WebSocket snapshot under `bmd`.
 
 ### Not tested on real hardware
 
 - **Videohub:** tested only against the built-in protocol simulator, which follows the v2.3 document. Not yet run against a real Videohub.
 - **ATEM:** program / preview / aux / multiview use long-standing atem-connection calls. Constellation audio routing uses atem-connection's AROC support, which has only been tested by its author on a TVS HD8. Nexus Control has been tested against an in-process fake, not a real switcher. Do the first audio routing test on a spare aux.
-- **XML:** element names are unverified (see above). Restore an edited file to a switcher that isn't on air first.
+- **MADI → aux pair live:** routing a MADI input pair to an aux SDI output pair over the protocol is untested on hardware. The ids are listed by the switcher, and Companion users report live aux routing on Constellation HD 2 M/E and 4K 4 M/E (aux 12 ch 15/16 ← talkback, [companion-module-bmd-atem#343](https://github.com/bitfocus/companion-module-bmd-atem/issues/343)).
+- **Record to macro:** that the switcher records audio routing commands into a macro comes from MixEffect's docs ("Set All Settings" while recording) and BMD forum posts. It is not tested by us.
+- **XML:** the structure comes from a third-party published sample, not a file of yours. Restore an edited file to a switcher that isn't on air first.
+
+### Constellation test checklist (spare aux, not on air)
+
+1. Add the ATEM by IP and open **ATEM → Audio routing**. Check that the output list (Aux 1…n × 8 pairs, MADI outs) and the source list (inputs × pairs, MADI 1…32, mic, talkback, program …) match the model.
+2. Set Aux *n* ch 1/2 ← an SDI input pair, then TAKE. Confirm it on a monitor or meter.
+3. Set Aux *n* ch 3/4 ← **MADI 5**, then TAKE. If the cell snaps back or the switcher ignores it, MADI → aux is not live on that firmware. Note it, and use the XML tab for it.
+4. **Bulk → Embed a source's pairs 1:1** (Input *n* → Aux *n*), then TAKE. All 8 pairs should follow.
+5. **Record to macro…** into an empty slot, change a route by hand, then run the macro from ATEM Software Control. The routing should come back.
+6. **File → Save As** in ATEM Software Control, then open the file in the XML tab. Check the grid, the XML-only count and that **Changes** is empty. Change one MADI pair, then **Download edited XML** and **File → Restore** it. Check the switcher.
 
 ## Hardware test checklist (real Ultrix)
 
@@ -285,7 +311,8 @@ The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, s
 - `src/sim/`: Ultrix simulator (any size, 17 levels; ACK/NAK, Connected broadcast, interrogate, extended tally dump; test hooks `externalRoute`, `kick`, `nakNext`)
 - `src/engine/`: routing engine and SQLite store (sql.js/WASM, debounced atomic file writes)
 - `src/videohub/`: Videohub Ethernet Protocol parser, TCP driver (ACK/NAK, PING, reconnect) and protocol simulator
-- `src/atem/`: ATEM driver on atem-connection (switcher, aux, multiview, Fairlight audio routing), in-process fake ATEM, offset-preserving ATEM XML editor
+- `src/atem/`: ATEM driver on atem-connection (switcher, aux, multiview, Fairlight audio routing, record to macro), in-process fake ATEM, offset-preserving ATEM XML editor with the audio-mapping model
+- `web/src/BmdAudio.tsx`: audio routing grid / crosspoint / bulk / changes views shared by the live and XML tabs; `test/fixtures/atem-mapping.ts`: synthetic Constellation-shaped XML generator
 - `src/bmd/`: Blackmagic device list, connections, audio routing presets
 - `src/server/`: Fastify REST, `ws` WebSocket, single-account token auth
 - `web/`: React + AG Grid UI

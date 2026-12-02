@@ -63,6 +63,8 @@ export interface XmlSummary {
   sections: RoutingSection[]; candidates: string[];
   /** every distinct element path with its count (to pick a section by hand) */
   paths: { path: string; count: number }[]; size: number; elements: number;
+  /** id/sourceId audio mapping (see audioMapping) or null */
+  mapping: AudioMapping | null;
 }
 
 const attrsOf = (e: XmlEl) => Object.fromEntries(e.attrs.map((a) => [a.name, a.value]));
@@ -79,7 +81,7 @@ export function sectionOf(d: XmlDoc, i: number): RoutingSection {
 export function findAudioRouting(d: XmlDoc): number[] {
   const hits: number[] = [];
   for (const e of d.els) {
-    if (!/routing/i.test(e.name)) continue;
+    if (!/routing|mapping/i.test(e.name)) continue;
     const path = pathOf(d, e.i);
     if (!/audio|fairlight|madi/i.test(path)) continue;
     // keep the outermost match only
@@ -101,6 +103,7 @@ export function summarize(text: string, pickPath?: string): XmlSummary {
     sections: (pickPath ? picked : auto).map((i) => sectionOf(d, i)),
     candidates: auto.map((i) => pathOf(d, i)),
     paths: [...counts].map(([path, count]) => ({ path, count })), size: text.length, elements: d.els.length,
+    mapping: audioMapping(d),
   };
 }
 
@@ -138,4 +141,47 @@ export function extractSections(text: string, els: number[]): string {
     return `${ind}${open}\n${kids}\n${ind}</${e.name}>`;
   };
   return `${decl}\n${emit(d.root, "")}\n`;
+}
+
+// ---------------------------------------------------------------- audio mapping model
+// A published ATEM Constellation 8K audio-mapping export (tools.byjeppesen.dk/atemaudio sample) has
+//   Profile/AudioMapping/AudioOutputs/Output{id, sourceId, name} and Profile/AudioMapping/AudioSources/Source{id, name}
+// with the same full ids the ATEM protocol uses (id × 65536 + channel pair; e.g. Aux1 = 2001, MADI1 n = 1000 + n,
+// Input n = n, MADI n = 1500 + n, Program = 2301). We key on that shape (elements carrying `id` + `sourceId`, and
+// `id` + `name` without `sourceId` next to them), not on the element names, so a differently named export still works.
+export interface MapOutput { el: number; id: number; outputId: number; pair: number; name: string; sourceId: number }
+export interface MapSource { el: number; id: number; sourceId: number; pair: number; name: string }
+export interface AudioMapping { section: number; path: string; outputs: MapOutput[]; sources: MapSource[] }
+
+const int = (v: string | undefined) => (v !== undefined && /^\d+$/.test(v) ? Number(v) : null);
+export function audioMapping(d: XmlDoc): AudioMapping | null {
+  const outs = d.els.filter((e) => { const a = attrsOf(e); return int(a.id) !== null && int(a.sourceId) !== null; });
+  if (!outs.length) return null;
+  // section = nearest common ancestor of the outputs
+  const chain = (i: number) => { const c: number[] = []; for (let p = i; p >= 0; p = d.els[p].parent) c.unshift(p); return c; };
+  let common = chain(outs[0].parent);
+  for (const o of outs) { const c = chain(o.parent); let k = 0; while (k < common.length && k < c.length && common[k] === c[k]) k++; common = common.slice(0, k); }
+  const section = common.length ? common[common.length - 1] : d.root;
+  // the sources may sit beside the outputs' parent (AudioOutputs / AudioSources): search the section's parent too
+  const scope = d.els[section].parent >= 0 && outs.every((o) => o.parent === section) ? d.els[section].parent : section;
+  const inScope = (i: number) => { for (let p = i; p >= 0; p = d.els[p].parent) if (p === scope) return true; return false; };
+  const srcs = d.els.filter((e) => { const a = attrsOf(e); return a.sourceId === undefined && int(a.id) !== null && a.name !== undefined && inScope(e.i) && e.i !== scope; });
+  const sec = scope;
+  return {
+    section: sec, path: pathOf(d, sec),
+    outputs: outs.map((e) => { const a = attrsOf(e); const id = Number(a.id); return { el: e.i, id, outputId: Math.floor(id / 65536), pair: id % 65536, name: a.name ?? "", sourceId: Number(a.sourceId) }; }),
+    sources: srcs.map((e) => { const a = attrsOf(e); const id = Number(a.id); return { el: e.i, id, sourceId: Math.floor(id / 65536), pair: id % 65536, name: a.name ?? "" }; }),
+  };
+}
+/** Routes { outputFullId: sourceFullId } → edits on the `sourceId` attributes of the matching outputs. */
+export function routesToEdits(text: string, routes: Record<string, number>): { edits: XmlEdit[]; unknownOutputs: number[]; unknownSources: number[] } {
+  const d = parseXml(text); const m = audioMapping(d); if (!m) throw new Error("no audio mapping (elements with id + sourceId) in this file");
+  const byId = new Map(m.outputs.map((o) => [o.id, o])); const srcIds = new Set(m.sources.map((s) => s.id));
+  const edits: XmlEdit[] = [], unknownOutputs: number[] = [], unknownSources: number[] = [];
+  for (const [k, v] of Object.entries(routes)) {
+    const o = byId.get(Number(k)); if (!o) { unknownOutputs.push(Number(k)); continue; }
+    if (m.sources.length && !srcIds.has(v)) { unknownSources.push(v); continue; }
+    edits.push({ el: o.el, attr: "sourceId", value: String(v), tag: d.els[o.el].name });
+  }
+  return { edits, unknownOutputs, unknownSources };
 }

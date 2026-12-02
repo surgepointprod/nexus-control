@@ -23,7 +23,7 @@ describe("ATEM driver (fake atem-connection)", () => {
     expect(s.model).toBe("Constellation HD 2 M/E");
     expect(s.mes).toHaveLength(2); expect(s.auxes).toHaveLength(12); expect(s.multiviewers).toHaveLength(2);
     expect(s.inputs.find((i) => i.id === 1)!.long).toBe("Camera 1");
-    expect(s.audio!.outputs).toHaveLength(12 * 8);
+    expect(s.audio!.outputs).toHaveLength(12 * 8 + 32); // 12 aux × 8 pairs + 32 MADI out pairs
     const aux1 = s.audio!.outputs.find((o) => o.outputId === 2001 && o.pair === 0)!;
     expect(aux1.id).toBe(audioId(2001, 0)); expect(aux1.source).toBe(audioId(2301, 0)); expect(aux1.pairName).toBe("1/2");
     expect(s.audio!.sources.find((x) => x.id === audioId(5, 1))!.pairName).toBe("3/4");
@@ -71,7 +71,67 @@ describe("ATEM driver (fake atem-connection)", () => {
   });
 });
 
+describe("ATEM: per-SDI-output routing, MADI sources, record to macro", () => {
+  it("MADI channel pairs are listed as sources and can be routed to an individual aux (SDI) output pair", async () => {
+    const { dev, fake } = await setup();
+    const s = dev.snapshot()!;
+    expect(s.audio!.sources.filter((x) => x.sourceId >= 1501 && x.sourceId <= 1532)).toHaveLength(32);
+    await dev.audioRoute(audioId(2003, 2), audioId(1505, 0));
+    expect(fake.calls.at(-1)).toEqual({ fn: "setFairlightAudioRoutingOutputProperties", args: [audioId(2003, 2), { sourceId: audioId(1505, 0) }] });
+    await tick(); expect(dev.snapshot()!.audio!.outputs.find((o) => o.id === audioId(2003, 2))!.source).toBe(audioId(1505, 0));
+  });
+  it("records every routing command between macro record start and stop", async () => {
+    const { dev, fake } = await setup();
+    const routes = dev.snapshot()!.audio!.outputs.map((o) => ({ output: o.id, source: o.source }));
+    routes[0].source = audioId(1501, 0);
+    const r = await dev.recordAudioMacro(4, "Show audio", routes);
+    expect(r).toEqual({ index: 4, name: "Show audio", sent: 128 });
+    const fns = fake.calls.map((c) => c.fn);
+    expect(fns[0]).toBe("macroStartRecord"); expect(fns.at(-1)).toBe("macroStopRecord");
+    expect(fake.calls[0].args).toEqual([4, "Show audio", "Recorded by Nexus Control"]);
+    expect(fake.macroOps[4]).toHaveLength(128);
+    expect(fake.macroOps[4][0]).toEqual({ fn: "setFairlightAudioRoutingOutputProperties", args: [routes[0].output, { sourceId: audioId(1501, 0) }] });
+    await tick(); const s = dev.snapshot()!;
+    expect(s.macros[4]).toEqual({ index: 4, name: "Show audio", used: true }); expect(s.macroRecording).toBeNull();
+  });
+  it("refuses a used slot unless overwrite, unknown ids, and recording twice; always stops recording", async () => {
+    const { dev, fake } = await setup();
+    const one = [{ output: audioId(2001, 0), source: audioId(1, 0) }];
+    await dev.recordAudioMacro(0, "A", one);
+    await expect(dev.recordAudioMacro(0, "B", one)).rejects.toThrow(/already exists/);
+    await dev.recordAudioMacro(0, "B", one, { overwrite: true });
+    await expect(dev.recordAudioMacro(1, "C", [{ output: audioId(2099, 0), source: 0 }])).rejects.toThrow(/output .* does not exist/);
+    await expect(dev.recordAudioMacro(1, "C", [{ output: audioId(2001, 0), source: audioId(1599, 0) }])).rejects.toThrow(/source .* does not exist/);
+    await expect(dev.recordAudioMacro(100, "C", one)).rejects.toThrow(/does not exist/);
+    await expect(dev.recordAudioMacro(1, " ", one)).rejects.toThrow(/name required/);
+    // a send failing mid-way still stops the recorder
+    const orig = fake.setFairlightAudioRoutingOutputProperties.bind(fake); let n = 0;
+    fake.setFairlightAudioRoutingOutputProperties = async (o, p) => { if (++n === 2) throw new Error("boom"); return orig(o, p); };
+    await expect(dev.recordAudioMacro(2, "D", [...one, ...one, ...one])).rejects.toThrow(/boom/);
+    expect(fake.calls.at(-1)!.fn).toBe("macroStopRecord"); expect(fake.state!.macro!.macroRecorder!.isRecording).toBe(false);
+    fake.state!.macro!.macroRecorder = { isRecording: true, macroIndex: 9 };
+    await expect(dev.recordAudioMacro(3, "E", one)).rejects.toThrow(/already recording macro 10/);
+  });
+});
+
 describe("BmdHub: ATEM devices + audio routing presets", () => {
+  it("records a macro from the current routing or a stored preset; library presets hold XML routes", async () => {
+    const store = await Store.open(); const fakes: FakeAtem[] = [];
+    const hub = new BmdHub(store, { atemFactory: () => { const f = new FakeAtem(); fakes.push(f); return f; } });
+    await hub.start(); cleanup.push(() => hub.stop());
+    const d = await hub.create({ kind: "atem", name: "C8K", host: "10.0.0.51" }, "t");
+    await waitFor(() => hub.atem(d.id).a.status.connected);
+    const p = hub.savePreset(d.id, "From XML", "t", { [audioId(2001, 0)]: audioId(1502, 0), [audioId(2001, 1)]: audioId(3, 1), [audioId(2050, 0)]: 0 });
+    const r = await hub.recordMacro(d.id, { index: 7, name: "XML preset", preset: p.id }, "t");
+    expect(r.sent).toBe(2); // 2050 is not an output on this switcher
+    expect(fakes[0].macroOps[7].map((c) => c.args[1].sourceId)).toEqual([audioId(1502, 0), audioId(3, 1)]);
+    const all = await hub.recordMacro(d.id, { index: 8, name: "All" }, "t"); expect(all.sent).toBe(128);
+    const lib = hub.savePreset(0, "Library", "t", { [audioId(2002, 0)]: audioId(1501, 0) });
+    expect(hub.snapshot().audioLibrary.map((x: any) => x.name)).toEqual(["Library"]);
+    await expect(hub.recallPreset(lib.id, "t")).rejects.toThrow(/library preset/);
+    expect(() => hub.savePreset(0, "Bad", "t", { x: 1 } as any)).toThrow(/bad route/);
+    expect(() => hub.savePreset(0, "Empty", "t", {})).toThrow(/no routes/);
+  });
   it("stores the live audio routing as a preset and recalls only what differs", async () => {
     const store = await Store.open(); const fakes: FakeAtem[] = [];
     const hub = new BmdHub(store, { atemFactory: () => { const f = new FakeAtem(); fakes.push(f); return f; } });
@@ -79,7 +139,7 @@ describe("BmdHub: ATEM devices + audio routing presets", () => {
     const d = await hub.create({ kind: "atem", name: "Const 2ME", host: "10.0.0.50" }, "t");
     await waitFor(() => hub.atem(d.id).a.status.connected);
     const p = hub.savePreset(d.id, "Show A", "t");
-    expect(Object.keys(p.routes)).toHaveLength(96);
+    expect(Object.keys(p.routes)).toHaveLength(128);
     await hub.atem(d.id).a.audioRoute(audioId(2001, 0), audioId(3, 0)); await hub.atem(d.id).a.audioRoute(audioId(2002, 1), audioId(4, 1)); await tick();
     fakes[0].calls = [];
     expect(await hub.recallPreset(p.id, "t")).toEqual({ changed: 2 });

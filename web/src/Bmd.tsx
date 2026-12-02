@@ -1,10 +1,10 @@
 // Blackmagic Videohub + ATEM pages: device configuration, Videohub routing (list / XY matrix / labels), ATEM switcher,
 // aux, multiviewer, Fairlight audio routing (live) and the ATEM Software Control XML editor.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { AtemAudio, XmlMapping, saveFile } from "./BmdAudio";
 
 type Msg = (m: { text: string; error?: boolean }) => void;
-const PAIRS = ["1/2", "3/4", "5/6", "7/8", "9/10", "11/12", "13/14", "15/16"];
 const ago = (t: number | null) => (t ? `${Math.max(0, Math.round((Date.now() - t) / 1000))} s ago` : "never");
 const devs = (state: any, kind: string): any[] => (state.bmd ?? []).filter((d: any) => d.kind === kind);
 
@@ -141,12 +141,12 @@ export function AtemPage({ state, setMsg, direct }: { state: any; setMsg: Msg; d
     {head}
     <div className="bmd-tools"><span className="seg">{T("switcher", "Switcher")}{T("aux", "Aux & multiview")}{T("audio", "Audio routing")}{T("xml", "XML file")}</span>
       {d && a && <button title="Save the switcher's current settings as its startup state (ATEM Software Control: Save Startup State)" onClick={() => confirm(`Save the current state of ${d.name} as its startup state?`) && act("save-startup", {}, "startup state saved")}>Save startup state</button>}</div>
-    {tab === "xml" ? <AtemXml live={a} setMsg={setMsg} />
+    {tab === "xml" ? <AtemXml d={d} live={a} state={state} setMsg={setMsg} />
       : !d ? <div className="cfg-note" data-testid="atem-empty">No ATEM configured. Add one under <b>Configuration → Blackmagic devices</b>.</div>
       : !a ? <div className="cfg-note">{d.enabled ? (d.status?.error ? `Not connected: ${d.status.error}` : `Connecting to ${d.simulator ? "the simulator" : `${d.host}:${d.port}`}…`) : "Disabled."}</div>
       : tab === "switcher" ? <AtemSwitcher a={a} act={act} />
       : tab === "aux" ? <AtemAux a={a} act={act} />
-      : <AtemAudio d={d} a={a} act={act} setMsg={setMsg} direct={direct} />}
+      : <AtemAudio d={d} a={a} act={act} setMsg={setMsg} direct={direct} state={state} />}
   </div>;
 }
 const inName = (a: any, id: number) => a.inputs.find((i: any) => i.id === id)?.long ?? (id === -1 ? "—" : `#${id}`);
@@ -169,49 +169,9 @@ function AtemAux({ a, act }: any) {
       <select data-testid={`atem-mv-${mv.index + 1}-${w.index + 1}`} value={w.source} onChange={(e) => act("multiview", { mv: mv.index, window: w.index, input: +e.target.value })}>{!mvSrc.some((i: any) => i.id === w.source) && <option value={w.source}>{inName(a, w.source)}</option>}{mvSrc.map((i: any) => <option key={i.id} value={i.id}>{i.long}</option>)}</select></label>)}</div></div>)}
   </div>;
 }
-function AtemAudio({ d, a, act, setMsg, direct }: any) {
-  const [queue, setQueue] = useState(new Map<number, number>());
-  const [q, setQ] = useState(""); const [pname, setPname] = useState("");
-  useEffect(() => setQueue(new Map()), [d.id, direct]);
-  const audio = a.audio;
-  const outs = useMemo(() => {
-    if (!audio) return [];
-    const m = new Map<number, { outputId: number; name: string; pairs: any[] }>();
-    for (const o of audio.outputs) { const g = m.get(o.outputId) ?? { outputId: o.outputId, name: o.name, pairs: [] as any[] }; if (o.pair === 0) g.name = o.name; g.pairs.push(o); m.set(o.outputId, g); }
-    return [...m.values()];
-  }, [audio]);
-  if (!audio) return <div className="cfg-note" data-testid="atem-audio-none">{a.model} does not report audio routing. Live audio routing needs an ATEM Constellation (HD, 4K or 8K) or Television Studio HD8 / 4K8 class switcher on current firmware.</div>;
-  const srcName = (id: number) => { const s = audio.sources.find((x: any) => x.id === id); return s ? `${s.name}${s.sourceId === 0 ? "" : ` ${s.pairName}`}` : `#${id}`; };
-  const pairsUsed = [...new Set(audio.outputs.map((o: any) => o.pair))].sort((x: any, y: any) => x - y) as number[];
-  const pick = (out: number, src: number, cur: number) => {
-    if (direct) act("audio-route", { output: out, source: src }, `${audio.outputs.find((o: any) => o.id === out)?.name} ← ${srcName(src)}`);
-    else setQueue((m) => { const n = new Map(m); if (src === cur) n.delete(out); else n.set(out, src); return n; });
-  };
-  const take = async () => { const routes = [...queue].map(([output, source]) => ({ output, source })); setQueue(new Map()); await act("audio-route", { routes }, `${routes.length} audio route${routes.length === 1 ? "" : "s"} taken`); };
-  const rows = outs.filter((g) => !q || g.name.toLowerCase().includes(q.toLowerCase()));
-  return <div data-testid="atem-audio">
-    <div className="bmd-tools">
-      <input placeholder="filter outputs" value={q} onChange={(e) => setQ(e.target.value)} />
-      {!direct ? <><button className="primary" data-testid="audio-take" disabled={!queue.size} onClick={take}>TAKE {queue.size || ""}</button><button disabled={!queue.size} onClick={() => setQueue(new Map())}>Clear</button></> : <span className="direct-badge">DIRECT ROUTING</span>}
-      <span className="sep" />
-      <input placeholder="preset name" value={pname} data-testid="audio-preset-name" onChange={(e) => setPname(e.target.value)} style={{ width: 140 }} />
-      <button data-testid="audio-preset-save" title="Store the switcher's current audio routing in Nexus Control" disabled={!pname.trim()} onClick={() => api("POST", `/api/bmd/atem/${d.id}/audio-presets`, { name: pname }).then(() => { setMsg({ text: `preset ${pname} stored` }); setPname(""); }).catch((e) => setMsg({ text: e.message, error: true }))}>Store preset</button>
-      {(d.presets ?? []).map((p: any) => <span key={p.id} className="preset-chip"><button data-testid={`audio-preset-recall-${p.name}`} title={`Recall ${p.name} (${p.count} outputs)`} onClick={() => api("POST", `/api/bmd/audio-presets/${p.id}/recall`).then((r) => setMsg({ text: `${p.name}: ${r.changed} route${r.changed === 1 ? "" : "s"} changed` })).catch((e) => setMsg({ text: e.message, error: true }))}>{p.name}</button><button title={`Delete ${p.name}`} onClick={() => confirm(`Delete preset ${p.name}?`) && api("DELETE", `/api/bmd/audio-presets/${p.id}`).catch((e) => setMsg({ text: e.message, error: true }))}>×</button></span>)}
-    </div>
-    <div className="xy-wrap"><table className="tokens audio-grid" data-testid="audio-grid"><thead><tr><th>Output</th>{pairsUsed.map((p) => <th key={p}>Ch {PAIRS[p] ?? p}</th>)}</tr></thead><tbody>
-      {rows.map((g) => <tr key={g.outputId} data-testid={`audio-row-${g.name}`}><td title={`audio output id ${g.outputId}`}>{g.name}</td>
-        {pairsUsed.map((p) => { const o = g.pairs.find((x: any) => x.pair === p); if (!o) return <td key={p} className="muted" />;
-          const qd = queue.get(o.id); const cur = qd ?? o.source;
-          return <td key={p} className={qd !== undefined ? "queued" : ""}><select data-testid={`audio-${g.name}-${PAIRS[p]}`} value={cur} title={`${g.name} ch ${PAIRS[p]} ← ${srcName(cur)}${qd !== undefined ? ` (now ${srcName(o.source)})` : ""}`} onChange={(e) => pick(o.id, +e.target.value, o.source)}>
-            {!audio.sources.some((s: any) => s.id === cur) && <option value={cur}>#{cur}</option>}
-            {audio.sources.map((s: any) => <option key={s.id} value={s.id}>{s.sourceId === 0 ? s.name : `${s.name} ${s.pairName}`}</option>)}</select></td>; })}</tr>)}
-    </tbody></table></div>
-  </div>;
-}
-
 // ---------------------------------------------------------------- ATEM XML
-function saveFile(name: string, text: string) { const el = document.createElement("a"); el.href = URL.createObjectURL(new Blob([text], { type: "application/xml" })); el.download = name; el.click(); }
-function AtemXml({ live, setMsg }: { live: any; setMsg: Msg }) {
+function AtemXml({ d, live, state, setMsg }: { d: any; live: any; state: any; setMsg: Msg }) {
+  const [raw, setRaw] = useState(false);
   const [file, setFile] = useState<{ name: string; xml: string } | null>(null);
   const [sum, setSum] = useState<any>(null);
   const [sec, setSec] = useState(0);
@@ -220,7 +180,7 @@ function AtemXml({ live, setMsg }: { live: any; setMsg: Msg }) {
   const inp = useRef<HTMLInputElement>(null);
   const parse = async (xml: string, path?: string) => { const s = await api("POST", "/api/bmd/atem-xml/parse", { xml, path }); setSum(s); setSec(0); setEdits(new Map()); return s; };
   const load = async (f: File) => {
-    try { const xml = await f.text(); setFile({ name: f.name, xml }); const s = await parse(xml); setMsg({ text: `${f.name}: ${s.elements} elements, ${s.sections.length ? `${s.sections.length} audio routing section${s.sections.length > 1 ? "s" : ""} found` : "no audio routing section found"}`, error: !s.sections.length }); }
+    try { const xml = await f.text(); setFile({ name: f.name, xml }); const s = await parse(xml); setMsg({ text: `${f.name}: ${s.elements} elements, ${s.mapping ? `audio mapping with ${s.mapping.outputs.length} output pairs and ${s.mapping.sources.length} sources` : s.sections.length ? `${s.sections.length} audio routing section${s.sections.length > 1 ? "s" : ""} found` : "no audio routing section found"}`, error: !s.mapping && !s.sections.length }); }
     catch (e: any) { setSum(null); setMsg({ text: `${f.name}: ${e.message}`, error: true }); }
   };
   const s = sum?.sections?.[sec];
@@ -242,10 +202,12 @@ function AtemXml({ live, setMsg }: { live: any; setMsg: Msg }) {
       <button className="primary" data-testid="xml-open" onClick={() => inp.current?.click()}>Open ATEM XML…</button>
       <input ref={inp} type="file" accept=".xml,application/xml,text/xml" style={{ display: "none" }} data-testid="xml-file" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) load(f); }} />
       {file && <span className="muted mono">{file.name} · {(file.xml.length / 1024).toFixed(0)} KB{sum?.product ? ` · ${sum.product}` : ""}</span>}
-      {s && <><button data-testid="xml-download" disabled={!edits.size} title="The whole file with your edits; everything else is unchanged" onClick={async () => { try { const r = await edited(); saveFile(file!.name.replace(/\.xml$/i, "") + "-edited.xml", r.xml); setMsg({ text: `${r.changed} value${r.changed === 1 ? "" : "s"} changed · load it with ATEM Software Control → File → Restore` }); } catch (e: any) { setMsg({ text: e.message, error: true }); } }}>Download edited XML</button>
+      {sum?.mapping && <span className="seg"><button className={!raw ? "on" : ""} data-testid="xml-mode-map" onClick={() => setRaw(false)}>Audio mapping</button><button className={raw ? "on" : ""} data-testid="xml-mode-raw" title="Edit any attribute of any element" onClick={() => setRaw(true)}>Raw elements</button></span>}
+      {s && (raw || !sum?.mapping) && <><button data-testid="xml-download" disabled={!edits.size} title="The whole file with your edits; everything else is unchanged" onClick={async () => { try { const r = await edited(); saveFile(file!.name.replace(/\.xml$/i, "") + "-edited.xml", r.xml); setMsg({ text: `${r.changed} value${r.changed === 1 ? "" : "s"} changed · load it with ATEM Software Control → File → Restore` }); } catch (e: any) { setMsg({ text: e.message, error: true }); } }}>Download edited XML</button>
         <button data-testid="xml-extract" title="Only this section inside its parent elements, e.g. to restore while recording a macro. Test on a non-show switcher first." onClick={async () => { try { const full = edits.size ? (await edited()).xml : file!.xml; const s2 = edits.size ? await api("POST", "/api/bmd/atem-xml/parse", { xml: full, path: s.path }) : null; const el = s2 ? s2.sections[sec]?.el ?? s.el : s.el; const r = await api("POST", "/api/bmd/atem-xml/extract", { xml: full, elements: [el] }); saveFile(file!.name.replace(/\.xml$/i, "") + "-audio-routing.xml", r.xml); } catch (e: any) { setMsg({ text: e.message, error: true }); } }}>Download section only</button>
         <button disabled={!edits.size} onClick={() => setEdits(new Map())}>Revert</button></>}
     </div>
+    {sum?.mapping && !raw && file ? <XmlMapping file={file} mapping={sum.mapping} d={d} live={live} state={state} setMsg={setMsg} /> : <>
     {sum && <div className="bmd-tools">
       {sum.sections.length > 1 && <span className="seg">{sum.sections.map((x: any, i: number) => <button key={i} className={i === sec ? "on" : ""} onClick={() => setSec(i)} title={x.path}>{x.tag}</button>)}</span>}
       <label className="toggle" title="Pick the section by element path if the audio routing was not detected (or a different one was)">Section <input list="xml-paths" placeholder="element path" value={pathQ} data-testid="xml-path" onChange={(e) => setPathQ(e.target.value)} style={{ width: 360 }} />
@@ -261,5 +223,6 @@ function AtemXml({ live, setMsg }: { live: any; setMsg: Msg }) {
         return <td key={c} className={edits.has(k) ? "queued" : ""}><input value={v} data-testid={`xml-${r.el}-${c}`} title={ln ? `live ATEM: ${ln}` : r.attrs[c]} onChange={(e) => setEdits((m) => { const n = new Map(m); if (e.target.value === r.attrs[c]) n.delete(k); else n.set(k, e.target.value); return n; })} style={{ width: Math.min(260, Math.max(60, v.length * 8 + 16)) }} />{ln && <span className="xml-live">{ln}</span>}</td>;
       })}</tr>)}
     </tbody></table></div>}
+    </>}
   </div>;
 }

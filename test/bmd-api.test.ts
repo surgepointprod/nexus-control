@@ -3,6 +3,7 @@ import { describe, it, expect, afterAll, beforeAll } from "vitest";
 import { buildApp } from "../src/server/app.js";
 import { audioId } from "../src/atem/device.js";
 import { FakeAtem } from "../src/atem/fake.js";
+import { constellationXml, fullId } from "./fixtures/atem-mapping.js";
 
 const waitFor = async (fn: () => Promise<boolean> | boolean, ms = 4000) => { const t = Date.now(); while (!(await fn())) { if (Date.now() - t > ms) throw new Error("timeout"); await new Promise((r) => setTimeout(r, 20)); } };
 let app: Awaited<ReturnType<typeof buildApp>>; let base = ""; let token = "";
@@ -66,5 +67,23 @@ describe("Blackmagic devices API", () => {
     expect(r.xml).toBe(xml.replace('s="0"', 's="5"'));
     const e = await call("POST", "/api/bmd/atem-xml/extract", { xml, elements: [s.sections[0].el] });
     expect(e.xml).toContain('<O id="1" s="0"/>');
+  });
+  it("ATEM XML audio mapping: parse, route by ids, library presets, record to macro", async () => {
+    const xml = constellationXml();
+    const sum = await call("POST", "/api/bmd/atem-xml/parse", { xml });
+    expect(sum.mapping.outputs).toHaveLength(64); expect(sum.mapping.sources.some((x: any) => x.name === "MADI 5")).toBe(true);
+    const r = await call("POST", "/api/bmd/atem-xml/routes", { xml, routes: { [fullId(2003, 2)]: fullId(1505, 0), [fullId(2030, 0)]: 0 } });
+    expect(r.changed).toBe(1); expect(r.unknownOutputs).toEqual([fullId(2030, 0)]);
+    expect(r.xml).toContain(`<Output id="${fullId(2003, 2)}" sourceId="${fullId(1505, 0)}"`);
+    const p = await call("POST", "/api/bmd/audio-presets", { name: "MADI show", routes: { [fullId(2003, 2)]: fullId(1505, 0) } });
+    expect((await call("GET", "/api/state")).audioLibrary.map((x: any) => x.name)).toContain("MADI show");
+    expect((await call("GET", `/api/bmd/audio-presets/${p.id}`)).routes).toEqual({ [fullId(2003, 2)]: fullId(1505, 0) });
+    const d = await call("POST", "/api/bmd/devices", { kind: "atem", name: "C8K API", simulator: true });
+    await waitFor(async () => !!(await dev("C8K API"))?.atem?.audio);
+    const m = await call("POST", `/api/bmd/atem/${d.id}/audio-macro`, { index: 2, name: "API macro", preset: p.id });
+    expect(m).toEqual({ index: 2, name: "API macro", sent: 1 });
+    await waitFor(async () => (await dev("C8K API")).atem.macros[2].used);
+    await expect(call("POST", `/api/bmd/atem/${d.id}/audio-macro`, { index: 2, name: "again" })).rejects.toThrow(/already exists/);
+    const v = await (await fetch(base + "/api/version")).json(); expect(v.features).toEqual(expect.arrayContaining(["atemAudioMacro", "atemXmlMapping"]));
   });
 });

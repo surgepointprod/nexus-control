@@ -72,3 +72,42 @@ describe("ATEM XML editor (offset-preserving)", () => {
     expect(small).not.toContain("Inputs"); expect(small).not.toContain("VideoRouting");
   });
 });
+
+import { audioMapping, routesToEdits } from "../src/atem/xml.js";
+import { constellationXml, fullId } from "./fixtures/atem-mapping.js";
+
+describe("ATEM XML audio mapping (Constellation-shaped, synthetic)", () => {
+  const xml = constellationXml();
+  it("finds outputs (id + sourceId) and sources (id + name) by attribute shape and splits the ids", () => {
+    const m = audioMapping(parseXml(xml))!;
+    expect(m.path).toBe("Profile/AudioMapping");
+    expect(m.outputs).toHaveLength(32 + 4 * 8);
+    const aux3 = m.outputs.find((o) => o.id === fullId(2003, 2))!;
+    expect(aux3).toMatchObject({ outputId: 2003, pair: 2, name: "Aux3 5/6", sourceId: 0 });
+    expect(m.sources.find((s) => s.sourceId === 1505)).toMatchObject({ pair: 0, name: "MADI 5" });
+    expect(m.sources.some((s) => s.name.startsWith("Cam"))).toBe(false); // <Input> in Settings has no sourceId sibling scope
+    expect(summarize(xml).mapping!.outputs.length).toBe(64);
+    expect(summarize(xml).candidates).toContain("Profile/AudioMapping");
+  });
+  it("routes MADI and SDI input channel pairs to individual SDI (aux) output pairs, changing only sourceId values", () => {
+    const routes = { [fullId(2003, 2)]: fullId(1505, 0), [fullId(2001, 7)]: fullId(6, 3), [fullId(1010, 0)]: fullId(2101, 0) };
+    const r = routesToEdits(xml, routes); expect(r.edits).toHaveLength(3); expect(r.unknownOutputs).toEqual([]);
+    const { xml: out, changed } = applyEdits(xml, r.edits); expect(changed).toBe(3);
+    expect(out).toContain(`<Output id="${fullId(2003, 2)}" sourceId="${fullId(1505, 0)}" name="Aux3 5/6"/>`);
+    expect(out).toContain(`<Output id="${fullId(1010, 0)}" sourceId="${fullId(2101, 0)}" name="MADI1 10 1/2"/>`);
+    // everything else identical: the diff is exactly the three numbers
+    const strip = (s: string) => s.replace(/sourceId="\d+"/g, "");
+    expect(strip(out)).toBe(strip(xml)); expect(out.length - xml.length).toBe(String(fullId(1505, 0)).length - 1 + String(fullId(6, 3)).length - 1 + String(fullId(2101, 0)).length - 1);
+    const m2 = audioMapping(parseXml(out))!; expect(m2.outputs.find((o) => o.id === fullId(2001, 7))!.sourceId).toBe(fullId(6, 3));
+  });
+  it("reports outputs / sources that are not in the file instead of inventing them", () => {
+    const r = routesToEdits(xml, { [fullId(2024, 0)]: fullId(1, 0), [fullId(2001, 0)]: fullId(1599, 0) });
+    expect(r.edits).toHaveLength(0); expect(r.unknownOutputs).toEqual([fullId(2024, 0)]); expect(r.unknownSources).toEqual([fullId(1599, 0)]);
+    expect(() => routesToEdits("<a><b x='1'/></a>", {})).toThrow(/no audio mapping/);
+  });
+  it("extracting the mapping keeps the Profile wrapper and drops the other sections", () => {
+    const m = audioMapping(parseXml(xml))!; const part = extractSections(xml, [m.section]);
+    expect(part).toContain("<Profile"); expect(part).toContain("<AudioOutputs>"); expect(part).not.toContain("MacroPool"); expect(part).not.toContain("Settings");
+    expect(audioMapping(parseXml(part))!.outputs).toHaveLength(64);
+  });
+});

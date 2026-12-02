@@ -22,6 +22,8 @@ export interface AtemLike {
   setFairlightAudioRoutingOutputProperties(outputId: number, props: { sourceId?: number; name?: string }): Promise<void>;
   setFairlightAudioRoutingSourceProperties(sourceId: number, props: { name?: string }): Promise<void>;
   saveStartupState(): Promise<void>;
+  macroStartRecord(index: number, name: string, description: string): Promise<void>;
+  macroStopRecord(): Promise<void>;
 }
 /** Shape of the parts of atem-connection's AtemState we read. */
 export interface AtemStateLite {
@@ -29,6 +31,7 @@ export interface AtemStateLite {
   video: { mixEffects: Array<{ index: number; programInput: number; previewInput: number; transitionPosition?: { inTransition: boolean } } | undefined>; auxilliaries: Array<number | undefined> };
   inputs: Record<number, { inputId: number; longName: string; shortName: string; sourceAvailability: number; meAvailability: number; internalPortType: number } | undefined>;
   settings: { multiViewers: Array<{ index: number; windows: Array<{ windowIndex: number; source: number } | undefined> } | undefined> };
+  macro?: { macroRecorder?: { isRecording: boolean; macroIndex: number }; macroProperties: Array<{ isUsed: boolean; name: string; description: string } | undefined> };
   fairlight?: { audioRouting?: { sources: Record<number, AudioRoutingSourceLite>; outputs: Record<number, AudioRoutingOutputLite> } };
 }
 export interface AudioRoutingSourceLite { audioSourceId: number; audioChannelPair: number; externalPortType: number; internalPortType: number; name: string }
@@ -50,6 +53,9 @@ export interface AtemSnapshot {
   auxes: { index: number; source: number }[];
   inputs: { id: number; long: string; short: string; aux: boolean; mv: boolean; me: number; internal: number }[];
   multiviewers: { index: number; windows: { index: number; source: number }[] }[];
+  /** macro slots (index 0-based) — used by "Record to macro" */
+  macros: { index: number; name: string; used: boolean }[];
+  macroRecording: number | null;
   /** null = this model does not report audio routing (not a Constellation / TVS HD8 class switcher, or old firmware) */
   audio: null | {
     sources: { id: number; sourceId: number; pair: number; pairName: string; name: string }[];
@@ -99,6 +105,8 @@ export class AtemDevice extends EventEmitter {
       auxes: s.video.auxilliaries.map((src, index) => ({ index, source: src ?? -1 })),
       inputs,
       multiviewers: s.settings.multiViewers.filter(Boolean).map((mv) => ({ index: mv!.index, windows: mv!.windows.filter(Boolean).map((w) => ({ index: w!.windowIndex, source: w!.source })) })),
+      macros: (s.macro?.macroProperties ?? []).map((m, index) => ({ index, name: m?.name ?? "", used: !!m?.isUsed })),
+      macroRecording: s.macro?.macroRecorder?.isRecording ? s.macro.macroRecorder.macroIndex : null,
       audio: !ar ? null : {
         sources: Object.entries(ar.sources).map(([id, x]) => ({ id: +id, sourceId: x.audioSourceId, pair: x.audioChannelPair, pairName: PAIRS[x.audioChannelPair] ?? String(x.audioChannelPair), name: x.name })).sort((a, b) => a.sourceId - b.sourceId || a.pair - b.pair),
         outputs: Object.entries(ar.outputs).map(([id, x]) => ({ id: +id, outputId: x.audioOutputId, pair: x.audioChannelPair, pairName: PAIRS[x.audioChannelPair] ?? String(x.audioChannelPair), name: x.name, source: x.sourceId })).sort((a, b) => a.outputId - b.outputId || a.pair - b.pair),
@@ -136,6 +144,30 @@ export class AtemDevice extends EventEmitter {
   async audioOutputName(output: number, name: string) {
     const ar = this.st().fairlight?.audioRouting; if (!ar?.outputs[output]) throw new Error(`audio output ${output} does not exist on this ATEM`);
     await this.live().setFairlightAudioRoutingOutputProperties(output, { name: String(name).slice(0, 63) });
+  }
+  /**
+   * "Record to macro": start recording macro `index` on the switcher, send one routing command per output channel pair,
+   * stop recording. Running that macro later (from the ATEM, a panel, Companion …) restores the routing without Nexus.
+   * Every listed route is sent, including ones already in place, so the macro holds the complete state.
+   */
+  async recordAudioMacro(index: number, name: string, routes: { output: number; source: number }[], opts: { description?: string; overwrite?: boolean } = {}) {
+    const st = this.st(); const ar = st.fairlight?.audioRouting; if (!ar) throw new Error("this ATEM does not report audio routing");
+    const slots = st.macro?.macroProperties ?? []; const nm = String(name ?? "").trim().slice(0, 63);
+    if (!nm) throw new Error("macro name required");
+    if (!Number.isInteger(index) || index < 0 || (slots.length && index >= slots.length)) throw new Error(`macro ${index + 1} does not exist (this ATEM has ${slots.length})`);
+    if (st.macro?.macroRecorder?.isRecording) throw new Error(`the ATEM is already recording macro ${st.macro.macroRecorder.macroIndex + 1}`);
+    if (slots[index]?.isUsed && !opts.overwrite) throw new Error(`macro ${index + 1} "${slots[index]!.name}" already exists — tick overwrite to replace it`);
+    if (!routes.length) throw new Error("nothing to record");
+    for (const r of routes) {
+      if (!ar.outputs[r.output]) throw new Error(`audio output ${r.output} does not exist on this ATEM`);
+      if (!ar.sources[r.source]) throw new Error(`audio source ${r.source} does not exist on this ATEM`);
+    }
+    const a = this.live();
+    await a.macroStartRecord(index, nm, String(opts.description ?? "Recorded by Nexus Control").slice(0, 255));
+    let sent = 0;
+    try { for (const r of routes) { await a.setFairlightAudioRoutingOutputProperties(r.output, { sourceId: r.source }); sent++; } }
+    finally { await a.macroStopRecord(); }
+    return { index, name: nm, sent };
   }
   async saveStartup() { await this.live().saveStartupState(); }
 }

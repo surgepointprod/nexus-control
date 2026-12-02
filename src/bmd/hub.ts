@@ -120,10 +120,21 @@ export class BmdHub extends EventEmitter {
 
   // ---------- ATEM audio routing presets (stored in Nexus Control, recalled live) ----------
   private savePresets() { this.store.run("INSERT OR REPLACE INTO setting VALUES ('atem_audio_presets', ?)", [JSON.stringify(this.presets)]); }
-  savePreset(device: number, name: string, actor: string) {
-    const { a, d } = this.atem(device); const snap = a.snapshot(); if (!snap?.audio) throw new Error(`${d.name} has no live audio routing to store`);
+  /**
+   * Save a preset. Without `given` it stores the switcher's current live routing; with `given` (e.g. from the XML grid)
+   * it stores those routes. device 0 = library preset not tied to a switcher (XML files share the protocol's ids).
+   */
+  savePreset(device: number, name: string, actor: string, given?: Record<string, number>) {
     const nm = String(name ?? "").trim(); if (!nm) throw new Error("preset name required");
-    const routes = Object.fromEntries(snap.audio.outputs.map((o) => [String(o.id), o.source]));
+    let routes: Record<string, number>;
+    if (given) {
+      if (device !== 0) this.atem(device);
+      routes = {}; for (const [k, v] of Object.entries(given)) { if (!/^\d+$/.test(k) || !Number.isInteger(Number(v)) || Number(v) < 0) throw new Error(`bad route ${k} → ${v}`); routes[k] = Number(v); }
+      if (!Object.keys(routes).length) throw new Error("preset has no routes");
+    } else {
+      const { a, d } = this.atem(device); const snap = a.snapshot(); if (!snap?.audio) throw new Error(`${d.name} has no live audio routing to store`);
+      routes = Object.fromEntries(snap.audio.outputs.map((o) => [String(o.id), o.source]));
+    }
     const ex = this.presets.find((p) => p.device === device && p.name.toLowerCase() === nm.toLowerCase());
     const p: AudioPreset = ex ? { ...ex, routes, created: Date.now() } : { id: this.nextPreset++, device, name: nm, routes, created: Date.now() };
     this.presets = [...this.presets.filter((x) => x !== ex), p]; this.savePresets(); this.log(actor, "atem.audio.preset.save", { device, name: nm }); this.notify();
@@ -131,11 +142,23 @@ export class BmdHub extends EventEmitter {
   }
   async recallPreset(id: number, actor: string) {
     const p = this.presets.find((x) => x.id === id); if (!p) throw new Error("unknown preset");
+    if (!p.device) throw new Error("library preset — load it into a switcher's grid or an XML file");
     const { a } = this.atem(p.device); const snap = a.snapshot(); if (!snap?.audio) throw new Error("ATEM not connected");
     const cur = new Map(snap.audio.outputs.map((o) => [o.id, o.source]));
     const xs = Object.entries(p.routes).map(([o, s]) => ({ output: +o, source: s })).filter((x) => cur.has(x.output) && cur.get(x.output) !== x.source);
     await a.audioRouteMany(xs); this.log(actor, "atem.audio.preset.recall", { device: p.device, name: p.name, changed: xs.length });
     return { changed: xs.length };
+  }
+  presetRoutes(id: number) { const p = this.presets.find((x) => x.id === id); if (!p) throw new Error("unknown preset"); return p; }
+  /** Record the current routing (or a stored preset) into an ATEM macro slot. */
+  async recordMacro(device: number, b: { index: number; name: string; overwrite?: boolean; preset?: number; description?: string }, actor: string) {
+    const { a, d } = this.atem(device); const snap = a.snapshot(); if (!snap?.audio) throw new Error(`${d.name} has no live audio routing`);
+    const outs = new Set(snap.audio.outputs.map((o) => o.id));
+    const routes = b.preset ? Object.entries(this.presetRoutes(b.preset).routes).map(([o, s]) => ({ output: +o, source: s })).filter((x) => outs.has(x.output))
+      : snap.audio.outputs.map((o) => ({ output: o.id, source: o.source }));
+    const r = await a.recordAudioMacro(b.index, b.name, routes, { overwrite: !!b.overwrite, description: b.description });
+    this.log(actor, "atem.audio.macro.record", { device: d.name, macro: b.index + 1, name: r.name, routes: r.sent, preset: b.preset ?? null });
+    return r;
   }
   deletePreset(id: number, actor: string) { const p = this.presets.find((x) => x.id === id); if (!p) throw new Error("unknown preset"); this.presets = this.presets.filter((x) => x !== p); this.savePresets(); this.log(actor, "atem.audio.preset.delete", { name: p.name }); this.notify(); }
 
@@ -149,8 +172,10 @@ export class BmdHub extends EventEmitter {
           return { ...d, status: vh ? { ...vh.status, target: vh.target } : null, videohub: vh?.status.connected ? vh.state : null };
         }
         const a = r?.atem;
-        return { ...d, status: a ? a.status : null, atem: a?.snapshot() ?? null, presets: this.presets.filter((p) => p.device === d.id).map((p) => ({ id: p.id, name: p.name, created: p.created, count: Object.keys(p.routes).length })) };
+        return { ...d, status: a ? a.status : null, atem: a?.snapshot() ?? null, presets: this.presets.filter((p) => p.device === d.id).map(presetInfo) };
       }),
+      audioLibrary: this.presets.filter((p) => !p.device).map(presetInfo),
     };
   }
 }
+const presetInfo = (p: AudioPreset) => ({ id: p.id, name: p.name, created: p.created, count: Object.keys(p.routes).length });

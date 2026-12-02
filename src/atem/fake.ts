@@ -6,7 +6,7 @@
 import { EventEmitter } from "node:events";
 import { audioId, type AtemLike, type AtemStateLite, type AudioRoutingOutputLite, type AudioRoutingSourceLite } from "./device.js";
 
-export interface FakeAtemOptions { inputs?: number; mes?: number; auxes?: number; audioRouting?: boolean; connectDelayMs?: number; failConnect?: boolean }
+export interface FakeAtemOptions { inputs?: number; mes?: number; auxes?: number; audioRouting?: boolean; madi?: number; macros?: number; connectDelayMs?: number; failConnect?: boolean }
 
 export class FakeAtem extends EventEmitter implements AtemLike {
   state: AtemStateLite | undefined;
@@ -35,7 +35,9 @@ export class FakeAtem extends EventEmitter implements AtemLike {
       const sources: Record<number, AudioRoutingSourceLite> = {}, outputs: Record<number, AudioRoutingOutputLite> = {};
       const src = (id: number, pair: number, name: string, ext: number, int: number) => { sources[audioId(id, pair)] = { audioSourceId: id, audioChannelPair: pair, externalPortType: ext, internalPortType: int, name }; };
       src(0, 0, "No Audio", 256, 1);
-      for (let i = 1; i <= nIn; i++) { src(i, 0, `Input ${i}`, 1, 0); src(i, 1, `Input ${i}`, 1, 0); }
+      for (let i = 1; i <= nIn; i++) for (let p = 0; p < 8; p++) src(i, p, `Input ${i}`, 1, 0);
+      const nMadi = o.madi ?? 32;
+      for (let m = 1; m <= nMadi; m++) src(1500 + m, 0, `MADI ${m}`, 512, 0);
       src(1301, 0, "Microphone", 32, 0); src(1401, 0, "TRS", 2048, 0);
       src(2001, 0, "Media Player 1", 256, 5); src(2002, 0, "Media Player 2", 256, 5);
       src(2101, 0, "Production Talkback", 256, 4); src(2102, 0, "Engineering Talkback", 256, 3);
@@ -43,13 +45,21 @@ export class FakeAtem extends EventEmitter implements AtemLike {
       for (let m = 1; m <= nAux; m++) src(2800 + m, 0, `Mix Minus ${m}`, 256, 0);
       for (let a = 1; a <= nAux; a++) for (let p = 0; p < 8; p++)
         outputs[audioId(2000 + a, p)] = { audioOutputId: 2000 + a, audioChannelPair: p, externalPortType: 1, internalPortType: 10, name: `Aux ${a}`, sourceId: p === 0 ? audioId(2301, 0) : audioId(0, 0) };
+      for (let m = 1; m <= nMadi; m++) outputs[audioId(1000 + m, 0)] = { audioOutputId: 1000 + m, audioChannelPair: 0, externalPortType: 512, internalPortType: 10, name: `MADI ${m}`, sourceId: m <= nIn ? audioId(m, 0) : audioId(0, 0) };
       st.fairlight = { audioRouting: { sources, outputs } };
     }
+    st.macro = { macroRecorder: { isRecording: false, macroIndex: 0 }, macroProperties: Array.from({ length: o.macros ?? 100 }, () => ({ isUsed: false, name: "", description: "" })) };
     return st;
   }
+  /** commands captured while recording, per macro slot */
+  macroOps: Record<number, { fn: string; args: any[] }[]> = {};
+  private recording: number | null = null;
 
   private changed(path: string) { setImmediate(() => this.emit("stateChanged", this.state, [path])); }
-  private rec(fn: string, args: any[]) { this.calls.push({ fn, args }); if (!this.connected) throw new Error("not connected"); }
+  private rec(fn: string, args: any[]) {
+    this.calls.push({ fn, args }); if (!this.connected) throw new Error("not connected");
+    if (this.recording !== null && !fn.startsWith("macro")) this.macroOps[this.recording].push({ fn, args });
+  }
 
   async connect(_address: string, _port?: number) {
     if (this.o.failConnect) { setImmediate(() => this.emit("error", "simulated: no ATEM at this address")); return; }
@@ -79,4 +89,11 @@ export class FakeAtem extends EventEmitter implements AtemLike {
     this.changed(`fairlight.audioRouting.sources.${sourceId}`);
   }
   async saveStartupState() { this.rec("saveStartupState", []); }
+  async macroStartRecord(index: number, name: string, description: string) {
+    this.rec("macroStartRecord", [index, name, description]);
+    const m = this.state!.macro!; if (m.macroRecorder!.isRecording) throw new Error("already recording");
+    this.recording = index; this.macroOps[index] = []; m.macroRecorder = { isRecording: true, macroIndex: index };
+    m.macroProperties[index] = { isUsed: true, name, description }; this.changed("macro.macroRecorder");
+  }
+  async macroStopRecord() { this.rec("macroStopRecord", []); this.recording = null; this.state!.macro!.macroRecorder = { isRecording: false, macroIndex: 0 }; this.changed("macro.macroRecorder"); }
 }

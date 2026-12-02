@@ -11,7 +11,7 @@ import { Auth } from "./auth.js";
 import { TslHub } from "../tsl/hub.js";
 import { BmdHub } from "../bmd/hub.js";
 import type { AtemLike } from "../atem/device.js";
-import { summarize, applyEdits, extractSections } from "../atem/xml.js";
+import { summarize, applyEdits, extractSections, routesToEdits } from "../atem/xml.js";
 import { importCsv, importRows, applyRows, toCsv, Kind, subsToCsv, importSubs, importSubsCsv } from "../engine/csv.js";
 
 export interface AppConfig {
@@ -78,7 +78,7 @@ export async function buildApp(cfg: AppConfig) {
 
   app.get("/api/health", async () => ({ ok: true, routerUp: engine.routerUp }));
   /** For clients (Companion) to check compatibility before logging in. `api` bumps on breaking changes. */
-  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing", "tsl", "umd", "videohub", "atem", "atemAudioRouting"] }));
+  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing", "tsl", "umd", "videohub", "atem", "atemAudioRouting", "atemAudioMacro", "atemXmlMapping"] }));
   // named, revocable API tokens (Configuration → API tokens); the secret is shown once on create
   app.get("/api/tokens", async () => auth.listApiTokens());
   app.post("/api/tokens", async (req) => { const t = auth.createApiToken(String((req.body as any)?.name ?? ""), user(req).split(":")[0]); engine.log(user(req), "token.create", { name: t.name }); return t; });
@@ -251,13 +251,20 @@ export async function buildApp(cfg: AppConfig) {
   atemAct("audio-route", (a, b) => a.audioRouteMany((Array.isArray(b.routes) ? b.routes : [b]).map((x: any) => ({ output: num(x.output, "output"), source: num(x.source, "source") }))));
   atemAct("audio-output-name", (a, b) => a.audioOutputName(num(b.output, "output"), String(b.name ?? "")));
   atemAct("save-startup", (a) => a.saveStartup());
-  app.post("/api/bmd/atem/:id/audio-presets", async (req) => bmd.savePreset(id(req), String((req.body as any)?.name ?? ""), user(req)));
+  app.post("/api/bmd/atem/:id/audio-presets", async (req) => { const b = (req.body ?? {}) as any; return bmd.savePreset(id(req), String(b.name ?? ""), user(req), b.routes && typeof b.routes === "object" ? b.routes : undefined); });
+  app.post("/api/bmd/audio-presets", async (req) => { const b = (req.body ?? {}) as any; return bmd.savePreset(0, String(b.name ?? ""), user(req), b.routes ?? {}); });
+  app.get("/api/bmd/audio-presets/:id", async (req) => bmd.presetRoutes(id(req)));
+  app.post("/api/bmd/atem/:id/audio-macro", async (req) => { const b = (req.body ?? {}) as any; return bmd.recordMacro(id(req), { index: num(b.index, "index"), name: String(b.name ?? ""), overwrite: !!b.overwrite, preset: b.preset ? num(b.preset, "preset") : undefined }, user(req)); });
   app.post("/api/bmd/audio-presets/:id/recall", async (req) => bmd.recallPreset(id(req), user(req)));
   app.delete("/api/bmd/audio-presets/:id", async (req) => { bmd.deletePreset(id(req), user(req)); return { ok: true }; });
   // ATEM Software Control XML: stateless — the browser keeps the file, the server parses / edits / extracts
   const XML_LIMIT = { bodyLimit: 64 * 1024 * 1024 };
   app.post("/api/bmd/atem-xml/parse", XML_LIMIT, async (req) => { const b = (req.body ?? {}) as any; return summarize(String(b.xml ?? ""), b.path ? String(b.path) : undefined); });
   app.post("/api/bmd/atem-xml/apply", XML_LIMIT, async (req) => { const b = (req.body ?? {}) as any; return applyEdits(String(b.xml ?? ""), Array.isArray(b.edits) ? b.edits : []); });
+  app.post("/api/bmd/atem-xml/routes", XML_LIMIT, async (req) => {
+    const b = (req.body ?? {}) as any; const xml = String(b.xml ?? ""); const r = routesToEdits(xml, b.routes ?? {});
+    return { ...applyEdits(xml, r.edits), unknownOutputs: r.unknownOutputs, unknownSources: r.unknownSources };
+  });
   app.post("/api/bmd/atem-xml/extract", XML_LIMIT, async (req) => { const b = (req.body ?? {}) as any; return { xml: extractSections(String(b.xml ?? ""), (b.elements ?? []).map(Number)) }; });
 
   app.put("/api/policy", async (req) => { const p = (req.body as any)?.policy; if (!["flag", "follow", "reassert"].includes(p)) throw new Error("bad policy"); engine.setPolicy(p); return { ok: true }; });

@@ -1,5 +1,7 @@
 // Headless screenshots of the running UI (requires `npm run build:web` and `npx playwright install chromium`).
+import fs from "node:fs"; import os from "node:os"; import path from "node:path";
 import { chromium } from "playwright";
+import { constellationXml } from "../test/fixtures/atem-mapping.js";
 import { startStack, waitFor } from "./harness.js";
 
 const s = await startStack({ sources: 48, dests: 40 });
@@ -66,7 +68,14 @@ try {
   await page.click("[data-testid=vh-view-list]");
   await shot("atem", "atem", async () => { await page.click("[data-testid=atem-tab-switcher]"); });
   await shot("atem", "atem-audio", async () => { await page.click("[data-testid=atem-tab-audio]"); await page.selectOption("[data-testid='audio-Aux 5-1/2']", String(A(5, 0))); });
+  await shot("atem", "atem-audio-xpt", async () => { await page.click("[data-testid=audio-view-xpt]"); await page.selectOption("[data-testid=audio-xpt-out]", "2003"); });
+  await shot("atem", "atem-audio-bulk", async () => { await page.click("[data-testid=audio-view-bulk]"); await page.click("[data-testid=audio-macro-open]"); });
+  await page.click("[data-testid=audio-macro-open]"); await page.click("[data-testid=audio-view-grid]");
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shot-")); const f = path.join(dir, "constellation-8k.xml"); fs.writeFileSync(f, constellationXml({ auxes: 24, inputs: 20 }));
+    await shot("atem", "atem-xml-mapping", async () => { await page.click("[data-testid=atem-tab-xml]"); await page.setInputFiles("[data-testid=xml-file]", f); await page.waitForSelector("[data-testid=xml-mapping]"); await page.click("[data-testid=xmlmap-view-grid]"); await page.click("[data-testid=xmlmap-kind-Aux]"); await page.selectOption("[data-testid='xmlmap-Aux3-5/6']", String(A(1505, 0))); await page.selectOption("[data-testid='xmlmap-Aux14-1/2']", String(A(4, 2))); });
+  }
   await page.click("[data-testid=atem-tab-switcher]");
   await browser.close();
-  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection,bmd-devices,videohub,videohub-matrix,atem,atem-audio}.png");
+  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection,bmd-devices,videohub,videohub-matrix,atem,atem-audio,atem-audio-xpt,atem-audio-bulk,atem-xml-mapping}.png");
 } finally { await s.stop(); }
