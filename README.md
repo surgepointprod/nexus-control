@@ -194,7 +194,7 @@ Older Carbonite / Carbonite MultiMedia / Ultra panel menus (no "TSL" setting on 
 
 Not hardware tested yet; Carbonite name ports (5727 / 5728) are from Ross's manuals; Carbonite address offset (0- vs 1-based) should be checked with the Received table. Tally is not on Companion buttons by design.
 
-## Multiple routers: Ultrix, Videohub, ATEM (v0.12)
+## Multiple routers: Ultrix, Videohub, ATEM (v0.12, ports by number v0.12.1)
 
 ![ATEM router grid](docs/screenshot-atem-grid.png)
 
@@ -209,7 +209,9 @@ Add routers under **System → Routers** by type, any number of each (e.g. 2 Ult
 
 The first router (id 1, "Ultrix") is the existing database: its tables, names, routes and connection settings are used as they are, so upgrading from v0.11 changes nothing for it. Blackmagic devices added in v0.11 become routers (once, on first start). The default router cannot be removed; rename it or point it at another Ultrix.
 
-On first connect a Videohub or ATEM router with empty lists gets names from the device; **Router connection → Generate names from device** adds names for ports that have none (existing names are never changed). The router size follows the device.
+**Ports are numbers only, exactly like the Ultrix.** Nothing is named from the Videohub's labels or the ATEM's source names: you add the Sources, Destinations and Virtuals you want, name them however you like, and give each its router port number (and levels). A port with no Source shows as `#n` (unmapped), as on the Ultrix. The device's own label for a port appears only as a hint (a tooltip on the grid and configuration cells, and next to the number in the tie-line pickers). The router size follows the device. *Generate 1:1* (`SRC 001…`) works for Ultrix and Videohub routers; an ATEM has none because its video and audio ports differ.
+
+Upgrading a v0.12.0 Videohub / ATEM router: the Sources, Destinations and Virtuals that v0.12.0 created from device names are removed once on first start (ATEM port numbering was reordered too, below); anything you add afterwards stays.
 
 ### Videohub router
 
@@ -217,7 +219,7 @@ On first connect a Videohub or ATEM router with empty lists gets names from the 
 
 - One level, **V**. Source *n* = input *n*, destination *n* = output *n*.
 - A lock / protect in Nexus Control locks that Videohub output (protocol `O`). An output locked by another client (`L`) refuses routes from Nexus Control.
-- **Router connection → Pull labels from Videohub** names the Sources / Destinations on those ports from the Videohub labels; **Push names to Videohub** writes the names as labels.
+- **Router connection → Pull labels from Videohub** renames the Sources / Destinations you mapped to ports from the Videohub's labels (it never creates any); **Push names to Videohub** writes your names as labels. Both only run when you click.
 - Protocol: Blackmagic *Videohub Ethernet Protocol* v2.3. The cache is built only from the Videohub's own status updates; `PING:` every 10 s and reconnect with backoff.
 
 ### ATEM router
@@ -228,10 +230,12 @@ Levels **V, A1–A8**:
 - **V** = the video source of an aux (SDI) output.
 - **A1–A8** = embedded pairs 1/2 … 15/16 of each aux output, on Constellation / TVS HD8 class switchers with audio routing. MADI outputs are destinations on their pairs (pair 1/2 = A1).
 
-Destinations are the aux outputs (`AUX1` …, ATEM short names) then `MADI OUT n`. Sources are named from the switcher:
-- video sources by short name on V (`BARS`, `M1PG`, `MP1`); an SDI input that also has embedded audio is `CAM1 V` on V,
-- audio pairs on every A level, named as the switcher names them: `Input 1 1/2`, `Input 1 3/4`, `MADI 5`, `Microphone`, `Program`. The destination column picks the output pair, so `MADI 5` in the A2 column of `AUX3` routes MADI 5 to Aux 3 ch 3/4,
-- a Virtual `CAM1` = `CAM1 V` + `Input 1 1/2` … `15/16`, so typing **CAM1** in the All levels column of `AUX3` routes picture and all 8 pairs in one take.
+**Port numbers** (1-based, as you type them on **Sources / Destinations**; the ATEM's own label is only a hint):
+- video sources: SDI input *n* = port *n* (1–20 on a Constellation), then colour bars, colours, media players, M/E program / preview, black,
+- audio sources: `Input 1 1/2` = 1, `Input 1 3/4` = 2 … `Input 1 15/16` = 8, `Input 2 1/2` = 9 and so on, then microphone, TRS, MADI 1…, media players, talkback, program, mix-minus, *No Audio* last,
+- destinations: Aux *n* = port *n*, then MADI outputs.
+
+Add them like Ultrix sources: a **Source** has one port and the levels it is used on, so a video source is port 5 on `V`, and an audio pair is audio port 10 on `A1-A8` (the destination column picks the output pair, so a source `MADI 5` typed in the A2 column of `AUX3` routes it to Aux 3 ch 3/4). Combine them in a **Virtual**, for example `CAM1` = V ← `CAM1 V`, A1 ← `CAM1 1/2`, A2 ← `CAM1 3/4` …, so typing **CAM1** in the All levels column routes picture and sound in one take. The audio pairs of an SDI input *n* are audio ports *8n−7 … 8n*.
 
 Port numbers are given once per switcher id and stored, so a firmware update or a new MADI card adds ports at the end instead of moving existing ones (**Router size** lists them).
 
@@ -265,9 +269,21 @@ A source lives where it physically enters the system. Any routing grid offers th
 
 The cell shows the name where the signal enters (e.g. `Input 3` on an ATEM aux fed by a Videohub), and the tooltip shows the tie and the whole path. If any hop changes outside Nexus Control the route is listed under **Diverged system routes** in the Side panel. A take made directly on that destination ends the system route.
 
+**Reassert** (**System → System settings → Reassert system routes changed outside Nexus Control**, default **off**): when on, a hop that was changed on the device or by another controller is sent again automatically (only the hop that differs). At most 3 times a minute per route; after that the route stays flagged, with one alert, so two controllers never fight. Locked destinations are left alone. When off, the route is only flagged as above.
+
+![system settings](docs/screenshot-settings.png)
+
 **System → Signal flow** draws the routers as boxes and the tie lines between them (read-only; blue = in use).
 
 ![signal flow](docs/screenshot-signal-flow.png)
+
+### Tally on every router
+
+All routers feed tally. A TSL device map row picks a **router** and then a destination of that router, so a multiviewer can follow an Ultrix output, a Videohub output or an ATEM aux. Tally follows the signal back to where it enters the system: if an ATEM aux is fed by a Videohub through a tie line, the Videohub source on air gets tally (and so does the source mapped to the tie's input on the ATEM). The UMD text for such a destination is the name of the source where the signal enters. The **Tally** page works on whichever router is selected (force program / preview / off per source), and the routing grids show tally badges on every router.
+
+![tally](docs/screenshot-tally-videohub.png)
+
+![tsl map with routers](docs/screenshot-tsl-router-map.png)
 
 ### API
 
@@ -275,15 +291,16 @@ Every routing / configuration endpoint works on the default router as before (`/
 - Routers: `GET|POST /api/routers {type:'ultrix'|'videohub'|'atem', name, host, port?, simulator?, enabled?, sources?, dests?, levels?}` · `PUT|DELETE /api/routers/:id` · `POST /api/routers/:id/reconnect` · `GET /api/routers/:id/state`.
 - Tie lines: `GET|POST /api/ties {name?, fromRouter, fromDest, toRouter, toSrc, levels?:'V, A1-A8'}` (ports 0-based) · `PUT|DELETE /api/ties/:id`.
 - System take: `POST /api/routers/:rid/take {vdest, vsource, srcRouter, levels?}` (`vsource` is a source of `srcRouter`); the result lists `routed`, `held`, `skipped` and the `paths`.
+- Settings: `GET|PUT /api/settings {reassertSysRoutes: true|false}` (default false). Tally: TSL `inMap` / `outMap` rows are `{addr, router?, vdest}` (`router` defaults to 1); `PUT /api/routers/:rid/tally/override/:id {state}`; the state has `srcTally` / `destTally` / `overrides` per router under `routerStates`, and the default router's at the top level as before.
 - Videohub: `POST /api/routers/:rid/videohub/pull-labels` · `POST /api/routers/:rid/videohub/push-labels`.
 - ATEM: `POST /api/routers/:rid/atem/{program|preview} {me, input}` · `…/{cut|auto} {me}` · `…/multiview {mv, window, input}` · `…/save-startup` · `…/macro {index, name, overwrite?}` · `…/xml-to-router {xml}` · `…/xml-from-router {xml}`. Stateless XML helpers: `POST /api/bmd/atem-xml/{parse|apply|routes|extract}`.
 - `GET /api/state` / the WebSocket snapshot: top level = the default router (v0.11 shape), plus `routers`, `routerStates` (every router's snapshot incl. `tieIn` and `sysRoutes`), `ties` and `systemSources`.
 
 ### Limits
 
-- The TSL tally / UMD hub and the Tally page stay on the default router.
+- A TSL map row follows a destination; mapping a source directly (not through a destination) is not offered.
 - An ATEM router always has 9 levels, also on models without audio routing (A1–A8 then have no ports).
-- Multi-hop divergence is flagged only (no automatic reassert of all hops yet). Ties are not released automatically when the last destination using them changes.
+- Reassert is off by default and rate limited (3 per minute per route). Ties are not released automatically when the last destination using them changes.
 - The v0.11 Videohub list / XY matrix pages, the ATEM audio crosspoint / bulk views and the audio presets are replaced by the router grid; Record to macro and the XML tool remain.
 
 ### Not tested on real hardware
@@ -348,7 +365,7 @@ The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, s
 `POST /api/vsources {name, levels?}` · `PATCH|DELETE /api/vsources/:id` · `PUT /api/vsources/:id/levels/:level {target|null}` ·
 `POST /api/vdests {name, levels?:{level:dest}}` · `PATCH|DELETE /api/vdests/:id` · `PUT /api/vdests/:id/levels/:level {dest|null}` ·
 `GET|PUT /api/config/connection {host, port, matrixModeSwap, debugFrames, useSimulator}` (PUT reconnects; GET returns settings + status) · `GET|PUT /api/config/size {sources, dests, matrix}` · `POST /api/resync` · `GET /api/config/{sources|dests}/csv` ·
-`POST /api/config/{sources|dests}/import {csv, replace}` · `POST /api/config/{kind}/bulk {rows:[{name, levels}]}` · `POST /api/config/{kind}/generate {count?, prefix?}` ·
+`POST /api/config/{sources|dests}/import {csv, replace}` · `POST /api/config/{kind}/bulk {rows:[{name, levels}]}` · `POST /api/config/{sources|dests}/generate {count?, prefix?}` (Ultrix, Videohub) ·
 `DELETE /api/subscriptions/:dest/:level` · `POST /api/divergence/:dest/:level {action}` ·
 `PUT /api/locks/:vdest {mode:'lock'|'protect'|null}` · `PUT /api/policy {policy}` · `WS /ws?token=` (snapshot plus events).
 All ports and levels are 0-based in the API; the UI shows them 1-based.

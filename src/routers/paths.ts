@@ -30,6 +30,18 @@ export class SignalFlow {
     const up = this.routers.get(t.fromRouter)!.tally(this.lvl(t.fromRouter, name), t.fromDest);
     return this.origin(t.fromRouter, name, up, depth + 1, [t.id, ...ties]);
   }
+  /** (router, port) and every upstream (router, port) the signal passes through, nearest first, ending at its origin */
+  chain(router: number, name: string, port: number): { router: number; port: number }[] {
+    const out = [{ router, port }]; const seen = new Set<string>([`${router}:${port}`]);
+    for (let i = 0; i < 8; i++) {
+      const cur = out[out.length - 1]; if (cur.port < 0) break;
+      const t = this.ties.find((x) => x.toRouter === cur.router && x.toSrc === cur.port && this.carries(x, name)); if (!t) break;
+      const up = this.routers.get(t.fromRouter)!.tally(this.lvl(t.fromRouter, name), t.fromDest);
+      const k = `${t.fromRouter}:${up}`; if (seen.has(k)) break; seen.add(k);
+      out.push({ router: t.fromRouter, port: up });
+    }
+    return out;
+  }
   /** destinations on `router` (level `name`) currently showing source `port`, excluding one. Only destinations that
    *  are mapped to a Destination or feed a tie line count: an unused output showing it does not make a tie busy. */
   users(router: number, name: string, port: number, except?: { router: number; dest: number }) {

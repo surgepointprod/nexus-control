@@ -48,6 +48,13 @@ export function resolvePort(st: NameState, id: number, level: number, seen = new
   return !t ? undefined : t.t === "p" ? t.port : resolvePort(st, t.id, t.level ?? level, seen);
 }
 
+/** The device's own label for a port (hint only, never the stored name): ATEM video / audio / aux names, Videohub input / output labels. */
+export function portHint(rs: any, kind: "src" | "dest", level: number, port: number): string {
+  if (!rs || port < 0) return "";
+  if (rs.routerType === "atem") return (kind === "dest" ? rs.portmap?.dests?.[port] : level === 0 ? rs.portmap?.video?.[port] : rs.portmap?.audio?.[port]) ?? "";
+  if (rs.routerType === "videohub") return (kind === "dest" ? rs.device?.outputLabels?.[port] : rs.device?.inputLabels?.[port]) ?? "";
+  return "";
+}
 /** Tally → name (when the destination isn't subscribed to a virtual): the logical Source mapped to that Ultrix
  *  source on that level (lowest id wins), else a virtual that reaches it, else the raw 1-based number flagged unmapped. */
 export function reverseName(st: NameState, level: number, port: number): { name: string; unmapped: boolean; id?: number } {

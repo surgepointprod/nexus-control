@@ -3,7 +3,7 @@ export function setToken(t: string) { token = t; localStorage.setItem("surge.tok
 /** The router the UI is showing. Routing / configuration endpoints go to that router (/api/routers/:id/…). */
 export let routerId = 1;
 export function setRouterId(id: number) { routerId = id; }
-const SCOPED = /^\/api\/(take|vsources|vdests|config\/(size|connection|sources|dests|virtuals|subs)|resync|follows|subscriptions|divergence|locks|policy|log)(\/|$)/;
+const SCOPED = /^\/api\/(take|vsources|vdests|config\/(size|connection|sources|dests|virtuals|subs)|resync|follows|subscriptions|divergence|locks|policy|log|tally\/override)(\/|$)/;
 export const rpath = (p: string) => (routerId !== 1 && SCOPED.test(p) ? p.replace(/^\/api\//, `/api/routers/${routerId}/`) : p);
 export async function api(method: string, path: string, body?: unknown) {
   let r: Response; path = rpath(path);

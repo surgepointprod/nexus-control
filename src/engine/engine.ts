@@ -556,7 +556,7 @@ export class Engine extends EventEmitter {
   }
 
   /** name for a physical destination on a level: the Destination that maps it, else "dest N" */
-  private destLabel(dest: number, level: number) {
+  destLabel(dest: number, level: number) {
     for (const v of this.vdests.values()) if (v.levels[level] === dest) return v.name;
     return `dest ${dest + 1}`;
   }

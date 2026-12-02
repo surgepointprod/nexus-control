@@ -4,7 +4,7 @@ import { api, token, setToken, rpath, setRouterId } from "./api";
 import { SpreadGrid, CellView, GridCol, ck } from "./SpreadGrid";
 import { AtemPage } from "./Atem";
 import { RoutersPage, TiesPage, FlowPage, DevicePage, BmdSizePage, routerPill, TYPE_LABEL } from "./Routers";
-import { badgeKind, Col, Entry, planTakes, resolveName, reverseName, parseConfigCell, resolvePort, levelRanges, systemNames, SYS } from "./routing";
+import { badgeKind, Col, Entry, planTakes, resolveName, reverseName, parseConfigCell, resolvePort, levelRanges, systemNames, SYS, portHint } from "./routing";
 type State = any;
 
 export function App() {
@@ -70,7 +70,7 @@ function useFlash() {
   return [errors, flash] as const;
 }
 
-type Tab = "grid" | "tally" | "atem" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn" | "routers" | "ties" | "flow" | "tsl" | "tokens";
+type Tab = "grid" | "tally" | "settings" | "atem" | "sources" | "dests" | "virtuals" | "subs" | "size" | "conn" | "routers" | "ties" | "flow" | "tsl" | "tokens";
 
 function Main() {
   const [srvVer, setSrvVer] = useState("");
@@ -146,7 +146,7 @@ function Main() {
   const T = (id: Tab, label: string) => <button className={tab === id ? "on" : ""} data-testid={`tab-${id}`} onClick={() => { setTab(id); try { localStorage.setItem("tab", id); } catch { /* private mode */ } setMsg({ text: "" }); }}>{label}</button>;
   const pickRouter = (id: number) => { setRid(id); setPresets(new Map()); setMsg({ text: "" }); try { localStorage.setItem("router", String(id)); } catch { /* private mode */ } if (tab === "atem" && full.routerStates?.[id]?.routerType !== "atem") setTab("grid"); };
   const info = (full.routers ?? []).find((r: any) => r.id === rid);
-  const pages: Tab[] = ["grid", ...(rid === 1 ? ["tally" as Tab] : []), ...(rtype === "atem" ? ["atem" as Tab] : []), "sources", "dests", "virtuals", "subs", "size", "conn", "routers", "ties", "flow", "tsl", "tokens"];
+  const pages: Tab[] = ["grid", "tally", ...(rtype === "atem" ? ["atem" as Tab] : []), "sources", "dests", "virtuals", "subs", "size", "conn", "routers", "ties", "flow", "tsl", "settings", "tokens"];
   const tab: Tab = pages.includes(tabRaw) ? tabRaw : "grid";
 
   return <div className={`app ${navOpen ? "" : "nav-collapsed"}`}>
@@ -163,7 +163,7 @@ function Main() {
           <div className="meta mono">{state.size.dests} dst × {state.size.sources} src{rtype === "ultrix" ? ` · matrix ${state.matrix + 1}` : ""} · {state.levels.length} level{state.levels.length === 1 ? "" : "s"}</div>
           <div className="navlist">
             {T("grid", "Routing")}
-            {rid === 1 && T("tally", "Tally")}
+            {T("tally", "Tally")}
             {rtype === "atem" && T("atem", "Switcher")}
             <div className="navhead">{state.routerName ?? "Router"}</div>
       {T("sources", `Sources (${state.vsources.filter((v: any) => v.kind !== "virtual" && v.kind !== "bus").length})`)}
@@ -177,6 +177,7 @@ function Main() {
       {T("ties", `Tie lines (${full.ties?.length ?? 0})`)}
       {T("flow", "Signal flow")}
       {T("tsl", `TSL devices (${state.tsl?.length ?? 0})`)}
+      {T("settings", "System settings")}
       {T("tokens", "API tokens")}
           </div>
           <label className={`toggle ${direct ? "direct-on" : ""}`} title="Off: typing queues routes and TAKE fires them. On: Enter routes immediately."><input type="checkbox" data-testid="direct-toggle" checked={direct} onChange={(e) => { setDirect(e.target.checked); setPresets(new Map()); }} /> Direct routing</label>
@@ -200,7 +201,7 @@ function Main() {
       </div>
       <main>
       {state.notices?.length > 0 && !noticeOff && <div className="notice" data-testid="migration-notice"><b>Database migrated to one Ultrix ID per source/destination:</b><ul>{state.notices.map((n: string, i: number) => <li key={i}>{n}</li>)}</ul><button onClick={() => setNoticeOff(true)}>Dismiss</button></div>}
-      <div className={["size", "conn", "tokens", "tsl", "tally", "atem", "routers", "ties", "flow"].includes(tab) ? "page-scroll" : "grid"} data-testid="content-scroll">{tab === "grid"
+      <div className={["size", "conn", "tokens", "tsl", "tally", "atem", "routers", "ties", "flow", "settings"].includes(tab) ? "page-scroll" : "grid"} data-testid="content-scroll">{tab === "grid"
         ? (state.vdests.length ? <RoutingGrid key={rid} state={state} names={names} destQ={destQ} onEntries={onEntries} errors={errors} presets={presetView} />
           : <div className="cfg-note" style={{ padding: 20 }}>No destinations yet. Build them under <b>Configuration → Destinations</b> (or import a CSV / generate 1:1).</div>)
         : tab === "size" ? (rtype === "ultrix" ? <SizePage key={rid} state={state} setMsg={setMsg} /> : <BmdSizePage state={state} />)
@@ -210,6 +211,7 @@ function Main() {
         : tab === "flow" ? <FlowPage state={full} />
         : tab === "tokens" ? <TokensPage setMsg={setMsg} />
         : tab === "tsl" ? <TslPage state={full} setMsg={setMsg} />
+        : tab === "settings" ? <SettingsPage state={full} setMsg={setMsg} />
         : tab === "atem" ? <AtemPage key={rid} state={state} info={info} setMsg={setMsg} />
         : tab === "tally" ? <TallyPage state={state} setMsg={setMsg} />
         : tab === "subs" ? <SubsGrid key={rid} state={state} setMsg={setMsg} errors={errors} flash={flash} />
@@ -280,7 +282,7 @@ function RoutingGrid({ state, names, destQ, onEntries, errors, presets }: any) {
       text: sub !== undefined ? port : rn.unmapped ? port : rn.name, port: sub === undefined && !rn.unmapped && src >= 0 ? port : undefined,
       value: shown ?? "", sub: sub !== undefined ? shown : undefined, subKind: sub !== undefined ? vsKind(state, sub) : undefined,
       under: sub !== undefined && vsKind(state, sub) === "sub" ? (underName(state, sub, col as number) ?? "(empty)") : undefined, unmapped: rn.unmapped && sub === undefined, diverged, pending, lock,
-      title: [`${vd.name} ${state.levels[col as number]} (dest ${d + 1}): ${rn.unmapped ? `source ${src + 1} — no source mapped` : `${rn.name} (source ${port})`}`, sub !== undefined && `following ${({ vs: "virtual", sub: "bus", src: "source" } as const)[vsKind(state, sub)]} ${vsName(state, sub)}${vsKind(state, sub) === "sub" ? ` (now ${underName(state, sub, col as number) ?? "nothing"})` : ""}`, tie && `via tie ${tie.tie}: ${tie.path}`, sys && `system route ${sys.name} via ${sys.path}${sys.diverged ? " (DIVERGED: the signal no longer arrives)" : ""}`, diverged && !sys?.diverged && "DIVERGED (external change)", pending && "pending (awaiting router confirmation)", lock && `${lock}ed by ${state.locks[id].owner}`].filter(Boolean).join(" · "),
+      title: [`${vd.name} ${state.levels[col as number]} (dest ${d + 1}): ${rn.unmapped ? `source ${src + 1} — no source mapped` : `${rn.name} (source ${port})`}${portHint(state, "src", col as number, src) ? ` · device: ${portHint(state, "src", col as number, src)}` : ""}`, sub !== undefined && `following ${({ vs: "virtual", sub: "bus", src: "source" } as const)[vsKind(state, sub)]} ${vsName(state, sub)}${vsKind(state, sub) === "sub" ? ` (now ${underName(state, sub, col as number) ?? "nothing"})` : ""}`, tie && `via tie ${tie.tie}: ${tie.path}`, sys && `system route ${sys.name} via ${sys.path}${sys.diverged ? " (DIVERGED: the signal no longer arrives)" : ""}`, diverged && !sys?.diverged && "DIVERGED (external change)", pending && "pending (awaiting router confirmation)", lock && `${lock}ed by ${state.locks[id].owner}`].filter(Boolean).join(" · "),
     };
   }, [state]);
   return <SpreadGrid testId="routing-grid" rows={rows} rowHeader="Destination" cols={cols} names={names ?? state} errors={errors} presets={presets}
@@ -309,7 +311,7 @@ function CfgToolbar({ kind, state, setMsg }: any) {
       try { report(await api("POST", `/api/config/${kind}/import`, { csv: await f.text(), replace })); } catch (x: any) { setMsg({ text: `Import rejected, nothing changed — ${x.message}`, error: true }); }
     }} />
     <label className="toggle" title="remove entries not in the file"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> replace all</label>
-    {(kind === "sources" || kind === "dests") && <button title={`create ${kind === "sources" ? "SRC nnn → source n" : "DST nnn → destination n"} on every level for the whole router size`} onClick={async () => {
+    {(kind === "sources" || kind === "dests") && state.routerType !== "atem" && <button title={`create ${kind === "sources" ? "SRC nnn → source n" : "DST nnn → destination n"} on every level for the whole router size`} onClick={async () => {
       if (!confirm(`Create 1:1 ${label} for all ${kind === "sources" ? state.size.sources : state.size.dests} ports? Existing names are kept.`)) return;
       try { report(await api("POST", `/api/config/${kind}/generate`, {})); } catch (x: any) { setMsg({ text: x.message, error: true }); }
     }}>Generate 1:1</button>}
@@ -335,10 +337,11 @@ function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
   const list: any[] = kind === "dests" ? state.vdests : state.vsources.filter((v: any) => (kind === "virtuals" ? v.kind === "virtual" : v.kind !== "virtual" && v.kind !== "bus"));
   const isSrc = kind !== "dests";
   const rows = useMemo(() => [...list.map((v) => ({ key: v.id, label: v.name })), ...Array.from({ length: BLANK_ROWS }, (_, i) => ({ key: -(i + 1), label: "" }))], [list]);
-  const simple = kind !== "virtuals";
+  const simple = kind !== "virtuals"; // one router port per Source / Destination (+ the levels it is on); mixed levels are a Virtual
+  const portHd = state.routerType === "ultrix" || !state.routerType ? "Ultrix ID" : "Port";
   const cols = useMemo<GridCol[]>(() => [{ id: "name", header: kind === "sources" ? "Source" : kind === "dests" ? "Destination" : "Virtual", pinned: true, width: 170, suggest: false, placeholder: "name…" },
-    ...(simple ? [{ id: IC.id, header: "Ultrix ID", width: 100, suggest: false, placeholder: "Ultrix #" }, { id: IC.levels, header: "Levels", width: 170, suggest: false, placeholder: "all" }]
-      : state.levels.map((n: string, i: number) => ({ id: i, header: n, width: 92, suggest: true, placeholder: "source name" })))], [state.levels, kind]);
+    ...(simple ? [{ id: IC.id, header: portHd, width: 100, suggest: false, placeholder: portHd === "Port" ? "port #" : "Ultrix #" }, { id: IC.levels, header: "Levels", width: 170, suggest: false, placeholder: "all" }]
+      : state.levels.map((n: string, i: number) => ({ id: i, header: n, width: 92, suggest: true, placeholder: "source name" })))], [state.levels, kind, portHd]);
   const raw = useCallback((id: number, col: Col): string => {
     const v = list.find((x) => x.id === id); if (!v) return "";
     if (col === "name") return v.name;
@@ -358,8 +361,10 @@ function CfgGrid({ kind, state, setMsg, errors, flash }: any) {
       const t = list.find((x) => x.id === id)?.levels[col];
       if (t?.t === "v") { const p = resolvePort(state, id, col); return { text: p === undefined ? "—" : `#${p + 1}`, value: text, sub: text, subKind: vsKind(state, t.id), title: `${state.levels[col]} follows ${text}${p === undefined ? " (nothing on that level)" : ` → Ultrix source ${p + 1}`}` }; }
     }
-    return { text, muted: id < 0 };
-  }, [raw, kind, list]);
+    const n = parseInt(text, 10), lv = typeof col === "number" ? col : 0;
+    const hint = kind !== "virtuals" && id >= 0 && (typeof col === "number" || (col as any) === IC.id) && n >= 1 ? portHint(state, isSrc ? "src" : "dest", lv, n - 1) : "";
+    return { text, muted: id < 0, title: hint ? `device: ${hint}` : undefined };
+  }, [raw, kind, list, state]);
   const subCount = (id: number) => isSrc ? Object.values(state.subs).filter((v) => v === id).length : 0;
 
   const onEntries = async (entries: Entry[]) => {
@@ -581,15 +586,18 @@ function tslPill(s: any) {
 }
 function MapEditor({ label, rows, onChange, state, testId }: any) {
   const set = (i: number, k: string, v: any) => onChange(rows.map((r: any, j: number) => (j === i ? { ...r, [k]: v } : r)));
+  const routers: any[] = state.routers ?? [];
+  const destsOf = (router: number) => (state.routerStates?.[router]?.vdests ?? (router === 1 ? state.vdests : [])) as any[];
   return <div className="tsl-map" data-testid={testId}>
     <h4>{label}</h4>
-    <table className="tokens"><thead><tr><th>TSL address</th><th>Destination</th><th></th></tr></thead><tbody>
+    <table className="tokens"><thead><tr><th>TSL address</th>{routers.length > 1 && <th>Router</th>}<th>Destination</th><th></th></tr></thead><tbody>
       {rows.map((r: any, i: number) => <tr key={i}>
         <td><input type="number" min={0} value={r.addr} data-testid={`${testId}-addr-${i}`} onChange={(e) => set(i, "addr", e.target.value === "" ? "" : +e.target.value)} /></td>
-        <td><select value={r.vdest ?? ""} data-testid={`${testId}-dest-${i}`} onChange={(e) => set(i, "vdest", +e.target.value)}><option value="">—</option>{state.vdests.map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></td>
+        {routers.length > 1 && <td><select value={r.router ?? 1} data-testid={`${testId}-router-${i}`} onChange={(e) => onChange(rows.map((x: any, j: number) => (j === i ? { ...x, router: +e.target.value, vdest: "" } : x)))}>{routers.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></td>}
+        <td><select value={r.vdest ?? ""} data-testid={`${testId}-dest-${i}`} onChange={(e) => set(i, "vdest", +e.target.value)}><option value="">—</option>{destsOf(r.router ?? 1).map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></td>
         <td><button className="lockbtn" onClick={() => onChange(rows.filter((_: any, j: number) => j !== i))}>✕</button></td></tr>)}
     </tbody></table>
-    <button data-testid={`${testId}-add`} onClick={() => { const last = rows[rows.length - 1]; onChange([...rows, { addr: last && last.addr !== "" ? +last.addr + 1 : 1, vdest: "" }]); }}>+ Row</button>
+    <button data-testid={`${testId}-add`} onClick={() => { const last = rows[rows.length - 1]; onChange([...rows, { addr: last && last.addr !== "" ? +last.addr + 1 : 1, router: last?.router ?? 1, vdest: "" }]); }}>+ Row</button>
   </div>;
 }
 function TslPage({ state, setMsg }: any) {
@@ -613,7 +621,7 @@ function TslPage({ state, setMsg }: any) {
     return n;
   });
   const save = async () => {
-    const body = { ...edit, inMap: edit.inMap.filter((m: any) => m.addr !== "" && m.vdest !== ""), outMap: edit.outMap.filter((m: any) => m.addr !== "" && m.vdest !== "") };
+    const body = { ...edit, inMap: edit.inMap.filter((m: any) => m.addr !== "" && m.vdest !== "").map((m: any) => ({ ...m, router: m.router ?? 1 })), outMap: edit.outMap.filter((m: any) => m.addr !== "" && m.vdest !== "").map((m: any) => ({ ...m, router: m.router ?? 1 })) };
     try { const d = edit.id ? await api("PUT", `/api/tsl/devices/${edit.id}`, body) : await api("POST", "/api/tsl/devices", body); setEdit(d); load(); setMsg({ text: `saved ${d.name}` }); }
     catch (x: any) { setMsg({ text: `Not saved — ${x.message}`, error: true }); }
   };
@@ -656,7 +664,7 @@ function TslPage({ state, setMsg }: any) {
         {outs && !(edit.direction === "both" && edit.outUsesInMap) && <MapEditor label="UMD out: address → destination" rows={edit.outMap} onChange={(r: any) => F("outMap", r)} state={state} testId="tsl-outmap" />}
         {ins && edit.id && <div className="tsl-map"><h4>Received ({seen.length})</h4><div className="tsl-tablewrap" data-testid="tsl-seen-box"><table className="tokens" data-testid="tsl-seen"><thead><tr><th>Address</th><th>Tally</th><th>Text</th><th>From</th><th>Destination</th></tr></thead><tbody>
           {seen.length ? seen.map((r) => <tr key={r.addr}><td className="mono">{r.addr}</td><td>{r.pgm && <i className="tl pgm" />}{r.pvw && <i className="tl pvw" />}</td><td>{r.text}</td><td className="mono">{r.from}</td>
-            <td>{r.vdest != null ? vdName(state, r.vdest) : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={5} className="muted">Nothing received.</td></tr>}</tbody></table></div></div>}
+            <td>{r.vdest != null ? ((state.routerStates?.[r.router ?? 1]?.vdests ?? state.vdests).find((v: any) => v.id === r.vdest)?.name ?? `VD ${r.vdest}`) + ((state.routers?.length ?? 1) > 1 ? ` (${(state.routers ?? []).find((x: any) => x.id === (r.router ?? 1))?.name ?? ""})` : "") : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, router: 1, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={5} className="muted">Nothing received.</td></tr>}</tbody></table></div></div>}
       </div>
       {outs && edit.id && <OutDiag id={edit.id} setMsg={setMsg} />}
     </div>}
@@ -691,6 +699,13 @@ function PacketLog({ setMsg }: any) {
     <div className="tsl-tablewrap" data-testid="tsl-log-box"><table className="tokens"><thead><tr><th>Time</th><th>On</th><th>From</th><th>Bytes</th><th>Protocol</th><th>Addresses</th><th>Device</th></tr></thead><tbody>
       {log.entries.length ? log.entries.slice(0, 100).map((e: any, i: number) => <tr key={i}><td className="mono">{new Date(e.ts).toLocaleTimeString()}</td><td className="mono">{e.listener}</td><td className="mono">{e.from}</td><td>{e.bytes}</td><td>{e.proto}</td><td className="mono">{e.addrs.join(", ")}</td><td>{e.matched.length ? e.matched.join(", ") : <span className="muted">unmatched</span>}</td></tr>)
         : <tr><td colSpan={7} className="muted">Nothing received yet.</td></tr>}</tbody></table></div>
+  </div>;
+}
+function SettingsPage({ state, setMsg }: any) {
+  const on = !!state.settings?.reassertSysRoutes;
+  return <div className="tsl-page" data-testid="settings-page">
+    <label className="toggle" title="When a hop of a system route (a take across tie lines) is changed on the device or by another controller, send it again automatically. Limited to 3 times a minute per route, then it is flagged and left alone. Off: the route is only flagged as diverged.">
+      <input type="checkbox" data-testid="set-reassert" checked={on} onChange={(e) => api("PUT", "/api/settings", { reassertSysRoutes: e.target.checked }).then(() => setMsg({ text: `Reassert system routes: ${e.target.checked ? "on" : "off"}` })).catch((x: any) => setMsg({ text: x.message, error: true }))} /> Reassert system routes changed outside Nexus Control</label>
   </div>;
 }
 function TallyPage({ state, setMsg }: any) {

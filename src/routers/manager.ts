@@ -8,16 +8,16 @@ import { importRows } from "../engine/csv.js";
 import { UltrixRouter, type UltrixDefaults } from "./ultrix.js";
 import { VideohubRouter, AtemRouter, normaliseBmd, type BmdOptions } from "./bmd.js";
 import { SignalFlow, type Tie, type PathRouter, type Hop } from "./paths.js";
+import type { TallySystem } from "../tsl/hub.js";
 import { ROUTER_TYPES, type RouterRow, type RouterRt, type RouterType } from "./types.js";
 
 export const DEFAULT_ROUTER = 1;
-type GenRow = { name: string; port: number; levels: number[] };
-interface Generated { sources?: GenRow[]; dests?: GenRow[]; virtuals?: { name: string; levels: Record<number, string> }[] }
 const TABLES = `
 CREATE TABLE IF NOT EXISTS router (id INTEGER PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL UNIQUE, config TEXT);
 CREATE TABLE IF NOT EXISTS tie_line (id INTEGER PRIMARY KEY, name TEXT NOT NULL, from_router INTEGER NOT NULL, from_dest INTEGER NOT NULL, to_router INTEGER NOT NULL, to_src INTEGER NOT NULL, levels TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sys_route (router INTEGER NOT NULL, dest INTEGER NOT NULL, level INTEGER NOT NULL, src_router INTEGER NOT NULL, vs INTEGER NOT NULL, path TEXT, PRIMARY KEY (router, dest, level));
 `;
+export interface SystemSettings { reassertSysRoutes: boolean }
 export interface SysRoute { router: number; dest: number; level: number; srcRouter: number; vs: number; path: number[] }
 
 export class RouterManager extends EventEmitter {
@@ -25,13 +25,19 @@ export class RouterManager extends EventEmitter {
   ties: Tie[] = [];
   sysRoutes = new Map<string, SysRoute>();
   private started = false; private inSys = 0;
-  constructor(private store: Store, private o: { ultrix: UltrixDefaults; bmd: BmdOptions; log: (a: string, act: string, d: unknown) => void }) {
+  /** System settings. reassertSysRoutes: re-send a system route's hops when something outside Nexus Control changed them (default off). */
+  sets: SystemSettings = { reassertSysRoutes: false };
+  private reassertT?: ReturnType<typeof setTimeout>; private reasserts = new Map<string, number[]>(); private gaveUp = new Set<string>();
+  constructor(private store: Store, private o: { ultrix: UltrixDefaults; bmd: BmdOptions; log: (a: string, act: string, d: unknown) => void; reassert?: { max?: number; windowMs?: number; delayMs?: number } }) {
     super();
     store.db.run(TABLES);
     if (!store.all("SELECT 1 FROM router WHERE id=?", [DEFAULT_ROUTER]).length) store.run("INSERT INTO router (id, type, name, config) VALUES (?,?,?,?)", [DEFAULT_ROUTER, "ultrix", "Ultrix", "{}"]);
     this.migrateBmd();
     for (const r of store.all("SELECT * FROM router ORDER BY id")) this.build({ id: r.id, type: r.type, name: r.name, config: JSON.parse(r.config || "{}") });
     this.ties = store.all("SELECT * FROM tie_line ORDER BY id").map((r) => ({ id: r.id, name: r.name, fromRouter: r.from_router, fromDest: r.from_dest, toRouter: r.to_router, toSrc: r.to_src, levels: JSON.parse(r.levels) }));
+    const gone = (r: any) => !this.routers.get(r.src_router)?.engine.vsources.has(r.vs);
+    for (const r of store.all("SELECT * FROM sys_route")) if (gone(r)) store.run("DELETE FROM sys_route WHERE router=? AND dest=? AND level=?", [r.router, r.dest, r.level]);
+    try { this.sets = { ...this.sets, ...JSON.parse(store.all("SELECT value FROM setting WHERE key='sys_settings'")[0]?.value ?? "{}") }; } catch { /* defaults */ }
     for (const r of store.all("SELECT * FROM sys_route")) this.sysRoutes.set(`${r.router}:${r.dest}:${r.level}`, { router: r.router, dest: r.dest, level: r.level, srcRouter: r.src_router, vs: r.vs, path: JSON.parse(r.path || "[]") });
   }
   /** v0.11 kept Videohubs / ATEMs in a 'bmd_devices' setting: they become routers (once). */
@@ -51,10 +57,10 @@ export class RouterManager extends EventEmitter {
       : row.type === "videohub" ? new VideohubRouter(row, db, this.o.bmd) : new AtemRouter(row, db, this.o.bmd);
     rt.engine.on("change", (ev: any) => {
       if (ev?.type === "take" && !this.inSys) this.clearSys(row.id, ev);
+      if (this.sets.reassertSysRoutes && !["alert", "srctally", "tsl", "reassert"].includes(ev?.type)) this.scheduleReassert();
       this.emit("change", { ...ev, router: row.id, ...(ev?.type === "alert" && row.id !== DEFAULT_ROUTER ? { message: `${row.name}: ${ev.message}` } : {}) });
     });
     rt.on("device", () => this.emit("change", { type: "device", router: row.id }));
-    rt.on("autogen", () => { try { this.generate(row.id, "dests", "auto"); this.generate(row.id, "sources", "auto"); } catch (e: any) { this.o.log("system", "router.autogen.failed", { router: row.name, error: e.message }); } });
     this.routers.set(row.id, rt);
     return rt;
   }
@@ -63,7 +69,7 @@ export class RouterManager extends EventEmitter {
   }
   get default() { return this.routers.get(DEFAULT_ROUTER) as UltrixRouter; }
   async start() { this.started = true; for (const r of this.routers.values()) await r.start(); }
-  async stop() { this.started = false; for (const r of this.routers.values()) await r.stop(); }
+  async stop() { this.started = false; clearTimeout(this.reassertT); for (const r of this.routers.values()) await r.stop(); }
 
   // ---------- router CRUD ----------
   private checkName(name: string, self?: number) {
@@ -115,29 +121,16 @@ export class RouterManager extends EventEmitter {
     return { id: rt.row.id, type: rt.row.type, name: rt.row.name, default: rt.row.id === DEFAULT_ROUTER, status: st, config: rt.row.type === "ultrix" ? { ...(rt as UltrixRouter).conn } : { host, port, enabled, simulator }, size: e.size, levels: e.levels, counts: { sources: [...e.vsources.values()].filter((v) => v.kind === "source").length, dests: e.vdests.size } };
   }
 
-  // ---------- names from the device / 1:1 ----------
+  // ---------- generic 1:1 names ----------
+  /** "SRC 001" … / "DST 001" … mapped 1:1 on every level (Ultrix, Videohub). An ATEM has no 1:1 (video and audio ports differ): map ports by hand. */
   generate(id: number, kind: "sources" | "dests", actor: string, o: { count?: number; prefix?: string } = {}) {
     const rt = this.get(id), e = rt.engine;
-    const g = (rt.row.type === "ultrix" ? null : (rt as VideohubRouter | AtemRouter).generate(kind)) as Generated | null;
-    if (!g) { // Ultrix: "SRC 001" … 1:1 on every level (v0.8 behaviour)
-      const n = Math.min(+(o.count ?? (kind === "dests" ? e.size.dests : e.size.sources)), kind === "dests" ? e.size.dests : e.size.sources);
-      const prefix = String(o.prefix ?? (kind === "dests" ? "DST" : "SRC")); const pad = String(n).length < 3 ? 3 : String(n).length;
-      const rows = []; const have = new Set([...(kind === "dests" ? e.vdests : e.vsources).values()].map((v) => v.name.toLowerCase()));
-      for (let i = 0; i < n; i++) { const name = `${prefix} ${String(i + 1).padStart(pad, "0")}`; if (!have.has(name.toLowerCase())) rows.push({ name, levels: Object.fromEntries(e.levels.map((_, l) => [l, String(i + 1)])) }); }
-      return importRows(e, kind, rows, { actor });
-    }
-    const row = (x: { name: string; port: number; levels: number[] }) => ({ name: x.name, levels: Object.fromEntries(e.levels.map((_, l) => [l, x.levels.includes(l) ? String(x.port + 1) : ""])) });
-    const pool = kind === "dests" ? e.vdests : e.vsources; const taken = new Set([...pool.values()].map((v) => v.name.toLowerCase()));
-    // existing names are kept (no renames, no remaps): only ports without an entry get one
-    const mapped = new Set<string>(); for (const v of pool.values()) for (const [l, t] of Object.entries(v.levels)) mapped.add(`${l}:${typeof t === "number" ? t : (t as any).t === "p" ? (t as any).port : "v"}`);
-    const fresh = (xs: { name: string; port: number; levels: number[] }[]) => xs.filter((x) => !taken.has(x.name.toLowerCase()) && x.levels.some((l) => !mapped.has(`${l}:${x.port}`)));
-    const list = fresh(kind === "dests" ? g.dests ?? [] : g.sources ?? []);
-    const r = importRows(e, kind, list.map(row), { actor });
-    if (!r.ok || kind === "dests" || !g.virtuals?.length) return r;
-    const names = new Set([...e.vsources.values()].map((v) => v.name.toLowerCase()));
-    const vrows = g.virtuals.filter((v) => !names.has(v.name.toLowerCase()) && Object.values(v.levels).every((n) => names.has(n.toLowerCase()))).map((v) => ({ name: v.name, levels: Object.fromEntries(e.levels.map((_, l) => [l, v.levels[l] ?? ""])) }));
-    const r2 = vrows.length ? importRows(e, "virtuals", vrows, { actor }) : { ok: true as const, created: 0 };
-    return { ...r, created: (r as any).created + ((r2 as any).created ?? 0), virtuals: (r2 as any).created ?? 0 };
+    if (rt.row.type === "atem") throw new Error("An ATEM has no 1:1 names: add Sources and Destinations by port number (video and audio ports differ)");
+    const n = Math.min(+(o.count ?? (kind === "dests" ? e.size.dests : e.size.sources)), kind === "dests" ? e.size.dests : e.size.sources);
+    const prefix = String(o.prefix ?? (kind === "dests" ? "DST" : "SRC")); const pad = String(n).length < 3 ? 3 : String(n).length;
+    const rows = []; const have = new Set([...(kind === "dests" ? e.vdests : e.vsources).values()].map((v) => v.name.toLowerCase()));
+    for (let i = 0; i < n; i++) { const name = `${prefix} ${String(i + 1).padStart(pad, "0")}`; if (!have.has(name.toLowerCase())) rows.push({ name, levels: Object.fromEntries(e.levels.map((_, l) => [l, String(i + 1)])) }); }
+    return importRows(e, kind, rows, { actor });
   }
 
   // ---------- tie lines ----------
@@ -252,15 +245,119 @@ export class RouterManager extends EventEmitter {
       tieIn[`${l}:${t.toSrc}`] = { name: o.port < 0 ? "—" : this.portName(o.router, ol, o.port), tie: t.name, path: [this.routers.get(o.router)?.row.name, ...o.ties.map((id) => this.ties.find((x) => x.id === id)?.name)].join(" → ") };
     }
     const sys: Record<string, { name: string; path: string; diverged: boolean }> = {};
+    const pending = [...this.routers.values()].some((r) => r.engine.pending.size > 0);
     for (const s of this.sysRoutes.values()) {
       if (s.router !== router) continue;
       const S = this.routers.get(s.srcRouter); if (!S) continue;
-      const n = e.levels[s.level], sl = S.engine.levels.indexOf(n); const want = sl < 0 ? null : S.engine.resolve(s.vs, sl);
-      const got = flow.origin(router, n, e.tally[s.level]?.[s.dest] ?? -1);
-      const pending = [...this.routers.values()].some((r) => r.engine.pending.size > 0);
-      sys[`${s.dest}:${s.level}`] = { name: S.engine.vsources.get(s.vs)?.name ?? "?", path: [S.row.name, ...s.path.map((id) => this.ties.find((x) => x.id === id)?.name ?? "?")].join(" → "), diverged: !pending && (got.router !== s.srcRouter || got.port !== want) };
+      sys[`${s.dest}:${s.level}`] = { name: S.engine.vsources.get(s.vs)?.name ?? "?", path: [S.row.name, ...s.path.map((id) => this.ties.find((x) => x.id === id)?.name ?? "?")].join(" → "), diverged: !pending && this.diverged(s, flow) };
     }
     return { tieIn, sysRoutes: sys };
+  }
+  /** does the signal reaching a system route's destination differ from the source it was taken with? */
+  private diverged(s: SysRoute, flow: SignalFlow) {
+    const D = this.routers.get(s.router), S = this.routers.get(s.srcRouter); if (!D || !S) return false;
+    const n = D.engine.levels[s.level], sl = S.engine.levels.indexOf(n); const want = sl < 0 ? null : S.engine.resolve(s.vs, sl);
+    const got = flow.origin(s.router, n, D.engine.tally[s.level]?.[s.dest] ?? -1);
+    return got.router !== s.srcRouter || got.port !== want;
+  }
+
+  // ---------- system settings / reassert ----------
+  settings() { return { ...this.sets }; }
+  setSettings(b: Partial<SystemSettings>, actor: string) {
+    if (b.reassertSysRoutes !== undefined) { if (typeof b.reassertSysRoutes !== "boolean") throw new Error("reassertSysRoutes must be true or false"); this.sets.reassertSysRoutes = b.reassertSysRoutes; }
+    this.store.run("INSERT OR REPLACE INTO setting VALUES ('sys_settings', ?)", [JSON.stringify(this.sets)]);
+    this.reasserts.clear(); this.gaveUp.clear();
+    this.o.log(actor, "settings.update", this.sets); this.emit("change", { type: "settings" });
+    if (this.sets.reassertSysRoutes) this.scheduleReassert(); else clearTimeout(this.reassertT);
+    return this.settings();
+  }
+  private scheduleReassert() {
+    if (!this.started) return;
+    clearTimeout(this.reassertT); this.reassertT = setTimeout(() => this.reassertNow(), this.o.reassert?.delayMs ?? 400); this.reassertT.unref?.();
+  }
+  /**
+   * With the setting on: system routes whose signal no longer matches (changed on the device itself, or another
+   * controller) get the differing hops re-sent. At most `max` times per route per `windowMs`; after that the route
+   * stays flagged (and one alert says so) so two controllers never fight forever. Locked destinations are left alone.
+   */
+  reassertNow() {
+    if (!this.sets.reassertSysRoutes) return;
+    if ([...this.routers.values()].some((r) => r.engine.pending.size > 0)) return;
+    const max = this.o.reassert?.max ?? 3, win = this.o.reassert?.windowMs ?? 60_000, now = Date.now(), flow = this.flow("router");
+    for (const [k, s] of this.sysRoutes) {
+      const D = this.routers.get(s.router); if (!D) continue;
+      if (!this.diverged(s, flow)) { this.gaveUp.delete(k); continue; }
+      if (D.engine.holdReason(s.dest, "router", s.level)) continue;
+      const used = new Set([s.router, s.srcRouter, ...s.path.flatMap((id) => { const t = this.ties.find((x) => x.id === id); return t ? [t.fromRouter, t.toRouter] : []; })]);
+      if ([...used].some((id) => !this.routers.get(id)?.engine.routerUp)) continue; // a router on the path is offline: nothing to send to
+      const hist = (this.reasserts.get(k) ?? []).filter((t) => now - t < win);
+      if (hist.length >= max) {
+        this.reasserts.set(k, hist);
+        if (!this.gaveUp.has(k)) {
+          this.gaveUp.add(k);
+          const msg = `${D.row.name} ${D.engine.destLabel(s.dest, s.level)}: changed outside Nexus Control again after ${max} reasserts in ${Math.round(win / 1000)} s — leaving it, flagged`;
+          this.emit("change", { type: "alert", key: `reassert|${k}`, kind: "reassert", severity: "warn", dest: D.row.name, levels: [], levelNames: [], message: msg });
+          this.o.log("router", "system.reassert.giveup", { router: D.row.name, dest: s.dest, level: s.level, max });
+        }
+        continue;
+      }
+      hist.push(now); this.reasserts.set(k, hist);
+      try { this.reassertOne(s, flow); } catch (e: any) { this.o.log("router", "system.reassert.failed", { router: D.row.name, dest: s.dest, error: e.message }); }
+    }
+    this.emit("change", { type: "reassert" });
+  }
+  private reassertOne(s: SysRoute, flow: SignalFlow) {
+    const D = this.get(s.router), S = this.get(s.srcRouter);
+    const name = D.engine.levels[s.level], sl = S.engine.levels.indexOf(name); const port = sl < 0 ? null : S.engine.resolve(s.vs, sl);
+    if (port === null) throw new Error("source no longer has this level");
+    const hops = flow.findPath({ srcRouter: s.srcRouter, srcPort: port, name, dstRouter: s.router, dstDest: s.dest });
+    this.inSys++;
+    try { for (const hop of hops) if (!hop.reuse) this.get(hop.router).engine.take(hop.dest, { t: "p", port: hop.src }, [hop.level], "router"); }
+    finally { this.inSys--; }
+    s.path = hops.filter((x) => x.tie).map((x) => x.tie!);
+    this.store.run("INSERT OR REPLACE INTO sys_route VALUES (?,?,?,?,?,?)", [s.router, s.dest, s.level, s.srcRouter, s.vs, JSON.stringify(s.path)]);
+    this.o.log("router", "system.reassert", { router: D.row.name, dest: s.dest, level: name, source: `${S.row.name}/${S.engine.vsources.get(s.vs)?.name}`, hops: hops.filter((h) => !h.reuse).length });
+  }
+
+  // ---------- tally across routers ----------
+  /** what the TSL hub resolves tally against: every router, through its tie lines */
+  tallySystem(): TallySystem {
+    return { engine: this.default.engine, engineOf: (r) => this.routers.get(r)?.engine, onChange: (fn) => { this.on("change", fn); }, begin: () => this.tallyCtx() };
+  }
+  /** tally lookups share one flow snapshot: begin() once per recompute */
+  tallyCtx() {
+    const flow = this.flow("tally");
+    const sourceAt = (router: number, level: string, port: number) => {
+      const e = this.routers.get(router)?.engine, l = e ? e.levels.indexOf(level) : -1; if (!e || l < 0 || port < 0) return null;
+      for (const v of e.vsources.values()) if (v.kind === "source" && (v.levels[l] as any)?.t === "p" && (v.levels[l] as any).port === port) return v.id;
+      return null;
+    };
+    const keys = (router: number, ids: Iterable<number>, out: Set<string>) => { for (const id of ids) out.add(`${router}:${id}`); };
+    return {
+      /** every source (router:id) on air through a destination: what its levels show, the virtuals / buses they are built from, and everything upstream of a tie line */
+      sourcesOn: (router: number, vd: number) => {
+        const out = new Set<string>(); const e = this.routers.get(router)?.engine; const r = e?.routes()[vd]; if (!e || !r) return out;
+        for (const [ls, lv] of Object.entries(r.levels)) {
+          const name = e.levels[+ls];
+          if (lv.vs !== null) { const up = new Set<number>(); e.upstream(lv.vs, up); keys(router, up, out); }
+          const chain = flow.chain(router, name, lv.port);
+          for (const c of chain.slice(1)) { const id = sourceAt(c.router, name, c.port); if (id !== null) keys(c.router, [id], out); }
+        }
+        return out;
+      },
+      /** the source whose name a UMD shows for a destination: the origin's if the signal came through a tie line */
+      shown: (router: number, vd: number): { router: number; vs: number } | null => {
+        const e = this.routers.get(router)?.engine; const r = e?.routes()[vd]; if (!e || !r) return null;
+        const local = r.vs ?? Object.values(r.levels).map((l) => l.vs).find((x) => x !== null) ?? null;
+        if (local !== null && e.vsources.get(local)?.kind !== "source") return { router, vs: local };
+        for (const [ls, lv] of Object.entries(r.levels)) {
+          if (lv.port < 0) continue; const name = e.levels[+ls]; const chain = flow.chain(router, name, lv.port);
+          const o = chain[chain.length - 1]; if (chain.length > 1) { const id = sourceAt(o.router, name, o.port); if (id !== null) return { router: o.router, vs: id }; }
+          break;
+        }
+        return local === null ? null : { router, vs: local };
+      },
+    };
   }
   /** every router's sources, for type-ahead and system takes from another router's grid */
   systemSources() {
@@ -273,7 +370,7 @@ export class RouterManager extends EventEmitter {
     return {
       routers: [...this.routers.values()].map((r) => this.info(r)),
       routerStates: Object.fromEntries([...this.routers.values()].map((r) => [r.row.id, this.snapshotOf(r)])),
-      ties: this.ties, systemSources: this.systemSources(),
+      ties: this.ties, systemSources: this.systemSources(), settings: this.settings(),
     };
   }
 }

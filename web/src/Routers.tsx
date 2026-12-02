@@ -2,6 +2,7 @@
 // connection / size pages for Blackmagic routers.
 import { useMemo, useState } from "react";
 import { api } from "./api";
+import { portHint } from "./routing";
 
 type Msg = (m: { text: string; error?: boolean }) => void;
 export const TYPE_LABEL: Record<string, string> = { ultrix: "Ross Ultrix", videohub: "Videohub", atem: "ATEM" };
@@ -57,11 +58,11 @@ export function RoutersPage({ state, setMsg, onPick }: { state: any; setMsg: Msg
 /** name of a destination port (0-based) on a router, from its Destinations list or the device */
 function destPortName(rs: any, p: number) {
   const vd = (rs?.vdests ?? []).find((v: any) => Object.values(v.levels).includes(p));
-  return vd ? vd.name : rs?.portmap?.dests?.[p] ?? "";
+  return vd ? vd.name : portHint(rs, "dest", 0, p);
 }
 function srcPortName(rs: any, p: number) {
   const vs = (rs?.vsources ?? []).find((v: any) => v.kind === "source" && Object.values(v.levels).some((t: any) => t?.t === "p" && t.port === p));
-  return vs ? vs.name : rs?.portmap?.video?.[p] ?? "";
+  return vs ? vs.name : portHint(rs, "src", 0, p);
 }
 function PortInput({ value, rs, kind, onChange, testId }: { value: number; rs: any; kind: "src" | "dest"; onChange: (p: number) => void; testId?: string }) {
   const [v, setV] = useState(value >= 0 ? String(value + 1) : "");
@@ -163,7 +164,6 @@ export function DevicePage({ state, info, setMsg }: { state: any; info: any; set
   const [f, setF] = useState({ host: d.host ?? "", port: String(d.port ?? DEF_PORT[type]), simulator: !!d.simulator, enabled: d.enabled !== false });
   const rid = state.routerId;
   const run = (p: Promise<any>, ok: (r: any) => string) => p.then((r) => setMsg({ text: ok(r) })).catch((e) => setMsg({ text: e.message, error: true }));
-  const report = (r: any) => `${r.created ?? 0} created${r.virtuals ? ` (${r.virtuals} virtuals)` : ""}${r.failures?.length ? ` · ${r.failures.join("; ")}` : ""}`;
   return <div data-testid="device-page">
     <div className="cfg-size">
       <label className="toggle"><input type="checkbox" data-testid="dev-sim" checked={f.simulator} onChange={(e) => setF({ ...f, simulator: e.target.checked })} /> Built-in simulator</label>
@@ -174,8 +174,7 @@ export function DevicePage({ state, info, setMsg }: { state: any; info: any; set
       <button onClick={() => run(api("POST", `/api/routers/${rid}/reconnect`), () => "reconnecting")}>Reconnect</button>
     </div>
     <div className="bmd-tools">
-      <button data-testid="dev-gen" title="Create Sources, Destinations (and for an ATEM, Virtuals) for ports that have none, named from the device" onClick={async () => { try { const a = await api("POST", "/api/config/dests/generate", {}); const b = await api("POST", "/api/config/sources/generate", {}); setMsg({ text: `destinations: ${report(a)} · sources: ${report(b)}` }); } catch (e: any) { setMsg({ text: e.message, error: true }); } }}>Generate names from device</button>
-      {type === "videohub" && <><button data-testid="vh-pull" title="Videohub labels become the names of the Sources / Destinations on those ports" onClick={() => run(api("POST", `/api/routers/${rid}/videohub/pull-labels`), (r) => `labels pulled: ${r.renamed} renamed, ${r.created} created`)}>Pull labels from Videohub</button>
+      {type === "videohub" && <><button data-testid="vh-pull" title="Videohub labels become the names of the Sources / Destinations you mapped to those ports (none are created)" onClick={() => run(api("POST", `/api/routers/${rid}/videohub/pull-labels`), (r) => `labels pulled: ${r.renamed} renamed`)}>Pull labels from Videohub</button>
         <button data-testid="vh-push" title="Source / Destination names become the Videohub input / output labels" onClick={() => run(api("POST", `/api/routers/${rid}/videohub/push-labels`), (r) => `${r.sent} labels sent`)}>Push names to Videohub</button></>}
     </div>
     <div className="cfg-note" data-testid="dev-status">

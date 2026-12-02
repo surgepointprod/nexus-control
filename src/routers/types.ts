@@ -22,6 +22,5 @@ export interface RouterRt extends EventEmitter {
   /** apply a config change (connection settings etc.) */
   configure(cfg: any): Promise<void>;
   /** Names from the device for Configuration → Generate (sources incl. virtuals / destinations); null = use 1:1 numbering */
-  generate?(kind: "sources" | "dests"): { sources?: { name: string; port: number; levels: number[] }[]; virtuals?: { name: string; levels: Record<number, string> }[]; dests?: { name: string; port: number; levels: number[] }[] } | null;
   resync(): Promise<void>;
 }

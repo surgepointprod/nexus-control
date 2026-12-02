@@ -25,6 +25,8 @@ export interface AppConfig {
   wsPingMs?: number;
   /** ATEM connection factory (tests inject a fake; default = atem-connection) */
   atemFactory?: () => AtemLike;
+  /** system-route reassert limits (tests): at most `max` per route per `windowMs`, first check `delayMs` after a change */
+  reassert?: { max?: number; windowMs?: number; delayMs?: number };
   /** Videohub driver timing (tests) */
   videohub?: { reconnectMinMs?: number; pingMs?: number; ackTimeoutMs?: number };
 }
@@ -37,11 +39,11 @@ export async function buildApp(cfg: AppConfig) {
   const routers = new RouterManager(store, {
     ultrix: { host: cfg.routerHost, port: cfg.routerPort, sources: cfg.sources, dests: cfg.dests, levels: cfg.levels, matrixModeSwap: cfg.matrixModeSwap, debugFrames: cfg.debugFrames, useSimulator: cfg.useSimulator, simPort: cfg.simPort, dumpWaitMs: cfg.dumpWaitMs },
     bmd: { atemFactory: cfg.atemFactory, videohub: cfg.videohub },
-    log: (a, act, d) => logTo(a, act, d),
+    log: (a, act, d) => logTo(a, act, d), reassert: cfg.reassert,
   });
   const ultrix = routers.default; const engine = ultrix.engine; const driver = ultrix.driver;
   logTo = (a, act, d) => engine.log(a, act, d);
-  const tsl = new TslHub(engine, store);
+  const tsl = new TslHub(routers.tallySystem(), store);
   const auth = new Auth(store); auth.ensureUser(cfg.user, cfg.password);
 
   const app = Fastify({ logger: false });
@@ -66,7 +68,7 @@ export async function buildApp(cfg: AppConfig) {
 
   app.get("/api/health", async () => ({ ok: true, routerUp: engine.routerUp }));
   /** For clients (Companion) to check compatibility before logging in. `api` bumps on breaking changes. */
-  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing", "tsl", "umd", "routers", "videohub", "atem", "atemAudioRouting", "atemAudioMacro", "atemXmlMapping", "tieLines", "systemTake"] }));
+  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing", "tsl", "umd", "routers", "videohub", "atem", "atemAudioRouting", "atemAudioMacro", "atemXmlMapping", "tieLines", "systemTake", "tallyAllRouters", "reassertSetting"] }));
   // named, revocable API tokens (Configuration → API tokens); the secret is shown once on create
   app.get("/api/tokens", async () => auth.listApiTokens());
   app.post("/api/tokens", async (req) => { const t = auth.createApiToken(String((req.body as any)?.name ?? ""), user(req).split(":")[0]); engine.log(user(req), "token.create", { name: t.name }); return t; });
@@ -81,7 +83,11 @@ export async function buildApp(cfg: AppConfig) {
   app.get("/api/state", async () => (fullState()));
   app.get("/api/debug/frames", async () => ({ enabled: ultrix.conn.debugFrames, frames: driver.frameLog }));
   // top level = the default router (v0.11 shape, what Companion reads); every router (incl. the default) is also under routerStates
-  const fullState = () => ({ ...engine.snapshot(), ...ultrix.extra(), ...routers.flowState(DEFAULT_ROUTER), ...tsl.snapshot(), ...routers.snapshot() });
+  const fullState = () => {
+    const r = routers.snapshot();
+    return { ...engine.snapshot(), ...ultrix.extra(), ...routers.flowState(DEFAULT_ROUTER), ...tsl.snapshot(), ...r,
+      routerStates: Object.fromEntries(Object.entries(r.routerStates).map(([k, v]) => [k, { ...v, ...tsl.tallyOf(+k) }])) };
+  };
 
   // ---------- routers ----------
   app.get("/api/routers", async () => routers.snapshot().routers);
@@ -208,7 +214,10 @@ export async function buildApp(cfg: AppConfig) {
   app.post("/api/tsl/monitors", async (req) => { const b = (req.body ?? {}) as any; return tsl.addMonitor(b.transport === "tcp" ? "tcp" : "udp", Number(b.port)); });
   app.delete("/api/tsl/monitors/:transport/:port", async (req) => { const p = req.params as any; return tsl.removeMonitor(p.transport === "tcp" ? "tcp" : "udp", Number(p.port)); });
   app.get("/api/tally", async () => tsl.snapshot());
-  app.put("/api/tally/override/:id", async (req) => { const s = (req.body as any)?.state; if (!["pgm", "pvw", "both", "off", null].includes(s)) throw new Error("state must be pgm, pvw, both, off or null"); tsl.setOverride(id(req), s, user(req)); return tsl.snapshot(); });
+  rr("put", "/tally/override/:id", async (req, rt) => { const s = (req.body as any)?.state; if (!["pgm", "pvw", "both", "off", null].includes(s)) throw new Error("state must be pgm, pvw, both, off or null"); tsl.setOverride(id(req), s, user(req), rt.row.id); return tsl.snapshot(); });
+  // system settings
+  app.get("/api/settings", async () => routers.settings());
+  app.put("/api/settings", async (req) => routers.setSettings((req.body ?? {}) as any, user(req)));
   app.delete("/api/tally/override", async (req) => { tsl.clearOverrides(user(req)); return tsl.snapshot(); });
 
   // ---------- Videohub / ATEM device actions (router id) ----------

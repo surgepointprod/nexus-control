@@ -42,8 +42,28 @@ try {
   await msgHas(page, /IP address required/);
   ok("ATEM added (simulator); an ATEM without an IP is rejected");
   const routers = await s.call("GET", "/api/routers"); const VH = byName(routers, "VH Stage").id, AT = byName(routers, "Const").id;
-  await waitFor(async () => (await rst(VH)).vdests.length === 20 && (await rst(AT)).vsources.length > 0, 5000, "auto names");
-  ok("names generated from the devices on first connect (Videohub labels, ATEM source / aux names)");
+  await waitFor(async () => (await rst(VH)).routerUp && (await rst(AT)).routerUp && (await rst(AT)).portmap.dests.length > 12, 5000, "devices up");
+  if ((await rst(VH)).vdests.length || (await rst(AT)).vsources.length || (await rst(AT)).vdests.length) throw new Error("names were created from the devices");
+  ok("connected, and nothing is named from the devices: ports are numbers until you add Sources / Destinations");
+  // the user adds and names them, by port number (as on an Ultrix)
+  const bulk = (rid: number, kind: string, rows: any[]) => s.call("POST", `/api/routers/${rid}/config/${kind}/bulk`, { rows }).then((r: any) => { if (r.failures?.length) throw new Error(r.failures.join("; ")); });
+  const n20 = Array.from({ length: 20 }, (_, i) => i + 1);
+  await bulk(VH, "sources", n20.map((n) => ({ name: `Input ${n}`, ultrixId: String(n), levels: "all" })));
+  await bulk(VH, "dests", n20.map((n) => ({ name: `Output ${n}`, ultrixId: String(n), levels: "all" })));
+  const atm0 = await rst(AT); const aud = (re: RegExp) => atm0.portmap.audio.findIndex((x: string) => re.test(x)) + 1;
+  const A8 = [1, 2, 3, 4, 5, 6, 7, 8];
+  await bulk(AT, "dests", [
+    ...[3, 4, 5].map((n) => ({ name: `AUX${n}`, ultrixId: String(n), levels: "all" })),
+    { name: "MADI OUT 1", ultrixId: "13", levels: "A1" },
+  ]);
+  await bulk(AT, "sources", [
+    { name: "CAM1 V", ultrixId: "1", levels: "V" }, ...A8.map((l) => ({ name: `CAM1 P${l}`, ultrixId: String(l), levels: "A1-A8" })), { name: "CAM5", ultrixId: "5", levels: "V" },
+    { name: "BARS", ultrixId: String(atm0.portmap.video.findIndex((x: string) => /bars/i.test(x)) + 1), levels: "V" },
+    { name: "MADI 5", ultrixId: String(aud(/MADI 5/)), levels: "A1-A8" },
+    { name: "Input 2 3/4", ultrixId: "10", levels: "A1-A8" },
+  ]);
+  await bulk(AT, "virtuals", [{ name: "CAM1", levels: { 0: "CAM1 V", ...Object.fromEntries(A8.map((l) => [l, `CAM1 P${l}`])) } }]);
+  ok("Sources, Destinations and a Virtual added by port number on both routers (ATEM: video port 5 = SDI 5, audio port 10 = Input 2 3/4)");
 
   // ---- Videohub grid: same workflow as the Ultrix
   await page.click(`[data-testid=router-open-VH\\ Stage]`);
@@ -73,7 +93,7 @@ try {
   await page.check("[data-testid=direct-toggle]");
   await typeInto(page, aux3, "all", "CAM1");
   await waitFor(async () => { const a = (await rst(AT)).atem; return a.auxes[2].source === 1 && a.audio.outputs.find((o: any) => o.id === A(2003, 7)).source === A(1, 7); }, 4000, "CAM1 to AUX3");
-  ok("ATEM router: CAM1 (virtual) to AUX3 routes the aux video and all 8 embedded pairs in one take");
+  ok("ATEM router: CAM1 (your virtual) to AUX3 routes the aux video and all 8 embedded pairs in one take");
   await typeInto(page, aux3, 2, "MADI 5");
   await typeInto(page, madi1, 1, "Input 2 3/4");
   await waitFor(async () => { const a = (await rst(AT)).atem; return a.audio.outputs.find((o: any) => o.id === A(2003, 1)).source === A(1505, 0) && a.audio.outputs.find((o: any) => o.id === A(1001, 0)).source === A(2, 1); }, 4000, "audio pairs");
@@ -89,7 +109,7 @@ try {
   ok("Switcher page: program / preview / cut stay on the ATEM page");
 
   // ---- tie line + system route
-  at = await rst(AT); const in5 = at.portmap.video.indexOf("Camera 5");
+  at = await rst(AT); const in5 = 4;
   await page.click("[data-testid=tab-ties]");
   await page.selectOption("[data-testid=tie-from-router]", String(VH));
   await page.fill("[data-testid=tie-from-dest]", "12"); await page.press("[data-testid=tie-from-dest]", "Enter");
@@ -117,6 +137,33 @@ try {
   await page.waitForSelector(`[data-testid=flow-edge-${VH}-${AT}]`);
   if ((await page.$$("[data-testid^=flow-node-]")).length !== 3) throw new Error("flow nodes");
   ok("signal flow view: three routers as boxes, the tie line between Videohub and ATEM");
+
+  // ---- tally on every router + TSL maps with a router choice
+  const dev = await s.call("POST", "/api/tsl/devices", { name: "MV", direction: "in", listenPort: 0, protocol: "5.0", inMap: [{ addr: 1, router: AT, vdest: byName(at.vdests, "AUX4").id }] });
+  await page.click("[data-testid=tab-tsl]"); await page.click("[data-testid=tsl-edit-MV]");
+  await page.waitForSelector("[data-testid=tsl-inmap-router-0]", { timeout: 5000 });
+  if ((await page.inputValue("[data-testid=tsl-inmap-router-0]")) !== String(AT)) throw new Error("TSL map row does not show the ATEM as its router");
+  ok("TSL device map: each row picks a router, then a destination of that router");
+  await s.call("DELETE", `/api/tsl/devices/${dev.id}`);
+  await page.selectOption("[data-testid=router-select]", String(VH)); await page.click("[data-testid=tab-tally]");
+  await page.click("[data-testid='force-pgm-Input 3']");
+  await page.waitForSelector("[data-testid='tally-state-Input 3'][data-tally=pgm]");
+  ok("Tally page works on a Videohub router: force program on a source, it shows");
+  await page.click("[data-testid='force-pgm-Input 3']");
+  await page.selectOption("[data-testid=router-select]", String(AT));
+
+  // ---- system settings
+  await page.click("[data-testid=tab-settings]");
+  if (await page.isChecked("[data-testid=set-reassert]")) throw new Error("reassert should default to off");
+  await page.click("[data-testid=set-reassert]");
+  await waitFor(async () => (await s.call("GET", "/api/settings")).reassertSysRoutes === true, 3000, "setting saved");
+  // a hop changed outside Nexus Control is sent again by itself
+  await waitFor(() => vsim.routing[11] === 2, 5000, "earlier divergence repaired"); // turning it on repairs the route that was flagged above
+  vsim.externalRoute(11, 3); await page.waitForTimeout(1500);
+  if (vsim.routing[11] !== 2) throw new Error("diverged hop was not re-sent");
+  await page.click("[data-testid=set-reassert]");
+  await waitFor(async () => (await s.call("GET", "/api/settings")).reassertSysRoutes === false, 3000, "setting off");
+  ok("System settings: 'Reassert system routes changed outside Nexus Control' is off by default; on, a diverged hop is re-sent");
 
   // ---- macro + XML
   await page.click("[data-testid=tab-atem]"); await page.click("[data-testid=atem-tab-macro]");

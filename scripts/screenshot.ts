@@ -51,27 +51,41 @@ try {
   const vh = (await s.call("POST", "/api/routers", { type: "videohub", name: "Smart Videohub", simulator: true })).id;
   const at = (await s.call("POST", "/api/routers", { type: "atem", name: "Constellation 2ME", simulator: true })).id;
   const rst = (id: number) => s.call("GET", `/api/routers/${id}/state`);
-  await waitFor(async () => (await rst(vh)).vdests.length === 40 && (await rst(at)).vsources.length > 0, 6000, "routers");
-  let v = await rst(vh);
+  await waitFor(async () => (await rst(vh)).routerUp && (await rst(at)).routerUp && (await rst(at)).portmap.dests.length > 12, 6000, "routers");
   const byName = (xs: any[], n: string) => xs.find((x: any) => x.name === n);
-  for (const [i, l] of ["CAM 1", "CAM 2", "CAM 3", "CAM 4", "JIB", "STEADI", "GFX 1", "GFX 2", "PLAYBACK", "PGM"].entries()) await s.call("PATCH", `/api/routers/${vh}/vsources/${byName(v.vsources, `Input ${i + 1}`).id}`, { name: l });
-  for (const [i, l] of ["PROJ L", "PROJ R", "CONF MON", "REC 1", "REC 2", "STREAM", "LED WALL", "FOH MON"].entries()) await s.call("PATCH", `/api/routers/${vh}/vdests/${byName(v.vdests, `Output ${i + 1}`).id}`, { name: l });
+  const bulk = (rid: number, kind: string, rows: any[]) => s.call("POST", `/api/routers/${rid}/config/${kind}/bulk`, { rows }).then((r: any) => { if (r.failures?.length) throw new Error(r.failures.join("; ")); });
+  // like on the Ultrix, ports are numbers: the Sources / Destinations below are added by hand, by port number
+  await bulk(vh, "sources", ["CAM 1", "CAM 2", "CAM 3", "CAM 4", "JIB", "STEADI", "GFX 1", "GFX 2", "PLAYBACK", "PGM"].map((name, i) => ({ name, ultrixId: String(i + 1), levels: "V" })));
+  await bulk(vh, "dests", ["PROJ L", "PROJ R", "CONF MON", "REC 1", "REC 2", "STREAM", "LED WALL", "FOH MON"].map((name, i) => ({ name, ultrixId: String(i + 1), levels: "V" })));
+  await bulk(vh, "dests", [{ name: "OUT 12 → ATEM", ultrixId: "12", levels: "V" }, { name: "OUT 13 → ATEM", ultrixId: "13", levels: "V" }]);
   await s.call("POST", `/api/routers/${vh}/videohub/push-labels`);
-  v = await rst(vh);
+  let v = await rst(vh);
   for (const [d, src] of [["PROJ L", "PGM"], ["PROJ R", "PGM"], ["CONF MON", "GFX 1"], ["REC 1", "CAM 1"], ["REC 2", "CAM 2"], ["STREAM", "PGM"], ["LED WALL", "GFX 2"]]) await s.call("POST", `/api/routers/${vh}/take`, { vdest: byName(v.vdests, d).id, vsource: byName(v.vsources, src).id });
   await s.call("PUT", `/api/routers/${vh}/locks/${byName(v.vdests, "STREAM").id}`, { mode: "lock" });
   let a = await rst(at);
+  const vid = (re: RegExp) => String(a.portmap.video.findIndex((x: string) => re.test(x)) + 1), aud = (re: RegExp) => String(a.portmap.audio.findIndex((x: string) => re.test(x)) + 1);
+  const A8 = [1, 2, 3, 4, 5, 6, 7, 8];
+  await bulk(at, "dests", [...[1, 2, 3, 4, 5, 6, 7].map((n) => ({ name: `AUX${n}`, ultrixId: String(n), levels: "all" })), { name: "MADI OUT 1", ultrixId: "13", levels: "A1" }, { name: "MADI OUT 2", ultrixId: "14", levels: "A1" }]);
+  await bulk(at, "sources", [
+    ...[1, 2, 3, 4, 5, 6].map((n) => ({ name: `CAM${n} V`, ultrixId: String(n), levels: "V" })),
+    { name: "BARS", ultrixId: vid(/Color Bars/), levels: "V" }, { name: "M1PG", ultrixId: vid(/ME 1 Program/), levels: "V" },
+    ...[1, 2, 3, 6].flatMap((n) => [{ name: `CAM${n} 1/2`, ultrixId: String((n - 1) * 8 + 1), levels: "A1-A8" }, { name: `CAM${n} 3/4`, ultrixId: String((n - 1) * 8 + 2), levels: "A1-A8" }]),
+    { name: "MADI 5", ultrixId: aud(/^MADI 5$/), levels: "A1-A8" }, { name: "Microphone", ultrixId: aud(/Microphone/), levels: "A1-A8" },
+    { name: "Program", ultrixId: aud(/^Program$/), levels: "A1-A8" }, { name: "Input 2 3/4", ultrixId: "10", levels: "A1-A8" }, { name: "Input 6 3/4", ultrixId: "42", levels: "A1-A8" },
+  ]);
+  await bulk(at, "virtuals", [1, 2, 3, 6].map((n) => ({ name: `CAM${n}`, levels: { 0: `CAM${n} V`, 1: `CAM${n} 1/2`, 2: `CAM${n} 3/4` } })));
+  a = await rst(at);
   const atake = (d: string, src: string, levels?: number[]) => s.call("POST", `/api/routers/${at}/take`, { vdest: byName(a.vdests, d).id, vsource: byName(a.vsources, src).id, levels });
   await atake("AUX5", "BARS");
   await atake("AUX1", "CAM1"); await atake("AUX2", "CAM2"); await atake("AUX3", "CAM3"); await atake("AUX3", "MADI 5", [2]); await atake("AUX3", "Microphone", [3]);
   await atake("AUX4", "M1PG"); await atake("AUX4", "Program", [1]); await atake("AUX7", "CAM6 V"); await atake("AUX7", "Input 6 3/4", [1]);
   await atake("MADI OUT 1", "Input 2 3/4"); await atake("MADI OUT 2", "Program");
-  const in5 = a.portmap.video.indexOf("Camera 5");
+  const in5 = 4;
   await s.call("POST", "/api/ties", { name: "VH 12 to ATEM IN5", fromRouter: vh, fromDest: 11, toRouter: at, toSrc: in5, levels: "V" });
-  await s.call("POST", "/api/ties", { name: "VH 13 to ATEM IN6", fromRouter: vh, fromDest: 12, toRouter: at, toSrc: a.portmap.video.indexOf("Camera 6"), levels: "V" });
-  await s.call("POST", "/api/ties", { name: "ATEM AUX6 to Ultrix 40", fromRouter: at, fromDest: a.portmap.dests.indexOf("Aux 6"), toRouter: 1, toSrc: 39, levels: "V, A1-A8" });
+  await s.call("POST", "/api/ties", { name: "VH 13 to ATEM IN6", fromRouter: vh, fromDest: 12, toRouter: at, toSrc: 5, levels: "V" });
+  await s.call("POST", "/api/ties", { name: "ATEM AUX6 to Ultrix 40", fromRouter: at, fromDest: 5, toRouter: 1, toSrc: 39, levels: "V, A1-A8" });
   await s.call("POST", `/api/routers/${at}/take`, { vdest: byName(a.vdests, "AUX5").id, vsource: byName(v.vsources, "JIB").id, srcRouter: vh });
-  await s.call("POST", "/api/take", { vdest: vd("DST 014"), vsource: byName(a.vsources, "CAM4").id, srcRouter: at });
+  await s.call("POST", "/api/take", { vdest: vd("DST 014"), vsource: byName(a.vsources, "CAM4 V").id, srcRouter: at });
   await new Promise((r) => setTimeout(r, 400));
   await page.setViewportSize({ width: 1900, height: 900 });
   const shot = async (tab: string, file: string, prep?: () => Promise<void>) => { await page.click(`[data-testid=tab-${tab}]`); if (prep) await prep(); await page.waitForTimeout(500); await page.screenshot({ path: `docs/screenshot-${file}.png` }); };
@@ -85,6 +99,12 @@ try {
   await page.selectOption("[data-testid=router-select]", String(vh));
   await shot("grid", "videohub-grid");
   await shot("conn", "videohub-connection");
+  await s.call("POST", "/api/tsl/devices", { name: "Multiviewer", direction: "in", listenPort: 0, protocol: "5.0", inMap: [{ addr: 1, router: at, vdest: byName(a.vdests, "AUX5").id }, { addr: 2, router: vh, vdest: byName(v.vdests, "PROJ L").id }] });
+  for (const n of ["JIB", "PGM"]) await s.call("PUT", `/api/routers/${vh}/tally/override/${byName(v.vsources, n).id}`, { state: n === "JIB" ? "pgm" : "pvw" });
+  await shot("tally", "tally-videohub", async () => { await page.waitForTimeout(300); });
+  await shot("tsl", "tsl-router-map", async () => { await page.click("[data-testid=tsl-edit-Multiviewer]"); });
+  await shot("settings", "settings");
+  await s.call("DELETE", "/api/tally/override");
   await page.selectOption("[data-testid=router-select]", "1");
   await shot("grid", "grid-system-route", async () => { await page.hover(`.ag-row[row-id="${vd("DST 014")}"] .ag-cell[col-id="0"]`); await page.waitForSelector(".ag-tooltip", { timeout: 4000 }).catch(() => {}); });
   await shot("routers", "routers");
@@ -92,5 +112,5 @@ try {
   await shot("flow", "signal-flow");
   await page.click("[data-testid=tab-grid]");
   await browser.close();
-  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection,atem-grid,atem-sources,atem-virtuals,atem,atem-macro-xml,videohub-grid,videohub-connection,grid-system-route,routers,tie-lines,signal-flow}.png");
+  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection,atem-grid,atem-sources,atem-virtuals,atem,atem-macro-xml,videohub-grid,videohub-connection,tally-videohub,tsl-router-map,settings,grid-system-route,routers,tie-lines,signal-flow}.png");
 } finally { await s.stop(); }
