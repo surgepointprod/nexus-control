@@ -2,7 +2,7 @@
 
 **Nexus Control by [Surge Point Productions](https://www.surgepointproductions.com)** — formerly "Surge Router".
 
-Magnum-style control system for a Ross Ultrix over SW-P-08. This repo covers design-doc milestone M1 and the core of M2:
+Magnum-style control system for Ross Ultrix (SW-P-08), Blackmagic Videohub and Blackmagic ATEM routers, any number of each, with tie lines between them. This repo covers design-doc milestone M1 and the core of M2:
 SW-P-08 TCP driver, Ultrix simulator, routing engine (sources, virtuals, buses, follows, locks), REST + WebSocket API and an Excel-like React grid.
 
 ## Run it
@@ -57,11 +57,11 @@ The simulator runs **inside the server** only while *Use built-in simulator* is 
 ## Test
 
 ```bash
-npm test            # vitest: codec, engine, driver↔simulator over TCP
+npm test            # vitest: codec, engine, driver↔simulator over TCP, multi-router storage + migration, ATEM / Videohub mapping, tie-line path finding
 npm run typecheck
 npm run e2e         # full stack: REST/WS → engine → driver → TCP → simulator (300×300×17)
 npm run e2e:ui      # headless Chromium: routing grid (skipped levels, unmapped tally, fill-down, paste, pending, locks), config grids (Excel paste, CSV import/export), router size
-npm run e2e:bmd     # headless Chromium: Videohub (TCP protocol simulator) + ATEM (simulator) pages, audio routing (grid / crosspoint / bulk), presets, record to macro, XML audio mapping editor
+npm run e2e:bmd     # headless Chromium: Videohub (TCP protocol simulator) + ATEM (simulator) routers on the routing grid, ATEM audio levels, switcher page, tie line + system route, signal flow, record to macro, XML
 npm run screenshot  # headless Chromium → docs/screenshot-*.png
 ```
 
@@ -194,96 +194,112 @@ Older Carbonite / Carbonite MultiMedia / Ultra panel menus (no "TSL" setting on 
 
 Not hardware tested yet; Carbonite name ports (5727 / 5728) are from Ross's manuals; Carbonite address offset (0- vs 1-based) should be checked with the Received table. Tally is not on Companion buttons by design.
 
-## Blackmagic Videohub and ATEM (v0.11)
+## Multiple routers: Ultrix, Videohub, ATEM (v0.12)
 
-![blackmagic devices](docs/screenshot-bmd-devices.png)
+![ATEM router grid](docs/screenshot-atem-grid.png)
 
-Add devices under **Configuration → Blackmagic devices**: **Add Videohub** or **Add ATEM**, then enter a name and the IP address. The port defaults to the protocol port (Videohub TCP 9990, ATEM UDP 9910). *Enabled* connects; *Use built-in simulator* runs a 40×40 Videohub or a 2 M/E Constellation HD-like ATEM inside Nexus Control instead. The status pill shows connected / connecting / offline, with the last error in its tooltip. Each Blackmagic device is its own router with its own page; the Ultrix SW-P-08 routing grid, virtuals and buses are unchanged and do not include Videohub or ATEM ports (yet).
+Every router works like the Ultrix: its own **Sources / Destinations / Virtuals / Buses** lists, the same Excel-like routing grid (type-ahead, fill-down, paste, queued + TAKE or Direct routing, locks, tally, external change policy, diverged routes), CSV import / export and a size / connection page. Pick the router in the sidebar (**Router**); the grid, configuration lists and Side panel follow it.
 
-### Videohub
+![routers](docs/screenshot-routers.png)
 
-![videohub](docs/screenshot-videohub.png) ![videohub matrix](docs/screenshot-videohub-matrix.png)
+Add routers under **System → Routers** by type, any number of each (e.g. 2 Ultrix, 3 Videohubs, 2 ATEMs):
+- **Ross Ultrix (SW-P-08):** host / port (or the built-in simulator), size and levels (1–17).
+- **Blackmagic Videohub:** IP (TCP 9990) or the built-in 40×40 simulator.
+- **Blackmagic ATEM:** IP (UDP 9910) or the built-in 2 M/E Constellation HD-like simulator.
 
-**Videohub** in the sidebar (a device picker appears when there is more than one).
-- **List:** one row per output with a source dropdown and a lock button. **Matrix:** XY crosspoints (outputs × inputs). **Labels:** edit input and output labels on the Videohub (Enter or leaving the field saves).
-- Routing follows the sidebar **Direct routing** toggle: off (default) queues changes (yellow) until **TAKE**, which sends them in one Videohub block; on routes immediately.
-- Locks: `–` unlocked, **Locked** = locked by Nexus Control (protocol `O`), **Locked (other)** = locked by another client (`L`); clicking that one asks before forcing the unlock (`F`).
-- Routes, labels and locks made by other panels show up live. The cache is built only from the Videohub's own status updates, as the protocol requires. Nexus Control sends `PING:` every 10 s and reconnects (1 → 10 s backoff) if the Videohub stops answering.
-- Protocol: Blackmagic *Videohub Ethernet Protocol* v2.3 ([developer PDF](https://documents.blackmagicdesign.com/DeveloperManuals/VideohubEthernetProtocol.pdf)). Monitoring outputs, serial ports, processing units and frame buffers are read where reported but not shown.
+The first router (id 1, "Ultrix") is the existing database: its tables, names, routes and connection settings are used as they are, so upgrading from v0.11 changes nothing for it. Blackmagic devices added in v0.11 become routers (once, on first start). The default router cannot be removed; rename it or point it at another Ultrix.
 
-### ATEM
+On first connect a Videohub or ATEM router with empty lists gets names from the device; **Router connection → Generate names from device** adds names for ports that have none (existing names are never changed). The router size follows the device.
 
-![atem](docs/screenshot-atem.png)
+### Videohub router
 
-**ATEM** in the sidebar:
-- **Switcher:** Program / Preview buttons per M/E, **CUT** and **AUTO**.
-- **Aux & multiview:** source of every aux output and every multiviewer window.
-- **Audio routing:** see below.
-- **XML file:** the ATEM Software Control XML editor (works without a connected ATEM).
-- **Save startup state** saves the switcher's current state as its startup state, like ATEM Software Control.
+![videohub grid](docs/screenshot-videohub-grid.png)
 
-Control uses [`atem-connection`](https://github.com/Sofie-Automation/sofie-atem-connection) (Sofie / NRK, MIT licence) over the ATEM UDP protocol, which is reverse-engineered rather than published by Blackmagic.
+- One level, **V**. Source *n* = input *n*, destination *n* = output *n*.
+- A lock / protect in Nexus Control locks that Videohub output (protocol `O`). An output locked by another client (`L`) refuses routes from Nexus Control.
+- **Router connection → Pull labels from Videohub** names the Sources / Destinations on those ports from the Videohub labels; **Push names to Videohub** writes the names as labels.
+- Protocol: Blackmagic *Videohub Ethernet Protocol* v2.3. The cache is built only from the Videohub's own status updates; `PING:` every 10 s and reconnect with backoff.
 
-#### Audio routing on Constellation (live)
+### ATEM router
 
-![atem audio routing](docs/screenshot-atem-audio.png)
+![atem sources](docs/screenshot-atem-sources.png)
 
-Constellation HD / 4K / 8K and Television Studio HD8 / 4K8 class switchers have an internal audio router: every output channel pair (each aux SDI output carries 8 embedded pairs, 1/2 … 15/16; MADI outputs on the models that have MADI) takes any audio source pair (SDI input pairs, MADI, mic / TRS, media players, talkback, program, mix-minus …). ATEM Software Control has no screen for it, which is why people edit the XML. **It can be set live over the ATEM protocol**: the switcher announces its routable sources and outputs (`ARSP` / `AROP`) and accepts route and name changes (`AROC` / `ARSC`). atem-connection has implemented this since v3.3.0 (PR [#146](https://github.com/Sofie-Automation/sofie-atem-connection/pull/146), tested by its author on a TVS HD8), and the Bitfocus Companion ATEM module uses the same commands for its Constellation audio routing actions. So **no XML is needed for live routing**.
-- **Grid:** one row per audio output, one column per channel pair. Pick a source per cell, then **TAKE** (or route immediately with Direct routing). The source and output lists come from the switcher, so the grid matches the model. **All / Aux / MADI** filters the outputs by type.
-- **Crosspoint:** pick one output. Sources run down the side and its channel pairs run across, so you click a dot to route a source to a pair.
-- **Bulk:** put one source on every pair of an output, on one pair across every listed output, or on every pair of every listed output. **Embed a source's pairs 1:1** routes e.g. Input 9 ch 1/2 … 15/16 onto Aux 9 ch 1/2 … 15/16 in one go.
-- **Changes:** everything waiting for TAKE, as old → new.
-- **Presets:** **Store preset** saves the current routing of every output in Nexus Control. Clicking a preset recalls it and sends only the routes that differ.
-- **Record to macro…:** pick a macro slot and a name, then choose the current routing or a stored preset. Nexus Control starts macro recording on the switcher, sends one route command per channel pair (all of them, including ones already in place), then stops recording. Running that macro later (from the ATEM panel, ATEM Software Control or Companion) restores the routing without Nexus Control. MixEffect recommends the same approach. A used slot needs **replace** ticked.
-- Models that don't report audio routing (older ATEMs, older firmware) show a message instead of the grid.
-- Users report that routing a different *video* source to an aux can put that aux's audio back to its default routing. Recall a preset or run the macro afterwards if that happens.
+Levels **V, A1–A8**:
+- **V** = the video source of an aux (SDI) output.
+- **A1–A8** = embedded pairs 1/2 … 15/16 of each aux output, on Constellation / TVS HD8 class switchers with audio routing. MADI outputs are destinations on their pairs (pair 1/2 = A1).
 
-**MADI and per-SDI-output routing.** Each aux (SDI) output has its own 8 embedded pairs, and each pair can take any source the switcher lists, including MADI input pairs (ids 1501+). That covers "different MADI per SDI output". Over the protocol, MADI is just another source id and no special command is involved. A published Constellation 8K audio-mapping XML ([tools.byjeppesen.dk/atemaudio](https://tools.byjeppesen.dk/atemaudio)) uses exactly the same ids as the protocol. Its output list is `MADI1 1…32` (1000+n) plus `Aux1…24 × 8 pairs` (2001+), and its source list includes `MADI 1…32` (1501+), so the file and the live router describe the same table. Whether a real switcher accepts a MADI source on an aux pair live has **not been tested on hardware** (see the checklist below). If it refuses, the XML tab can still set it.
+Destinations are the aux outputs (`AUX1` …, ATEM short names) then `MADI OUT n`. Sources are named from the switcher:
+- video sources by short name on V (`BARS`, `M1PG`, `MP1`); an SDI input that also has embedded audio is `CAM1 V` on V,
+- audio pairs on every A level, named as the switcher names them: `Input 1 1/2`, `Input 1 3/4`, `MADI 5`, `Microphone`, `Program`. The destination column picks the output pair, so `MADI 5` in the A2 column of `AUX3` routes MADI 5 to Aux 3 ch 3/4,
+- a Virtual `CAM1` = `CAM1 V` + `Input 1 1/2` … `15/16`, so typing **CAM1** in the All levels column of `AUX3` routes picture and all 8 pairs in one take.
 
-#### ATEM XML file (offline)
+Port numbers are given once per switcher id and stored, so a firmware update or a new MADI card adds ports at the end instead of moving existing ones (**Router size** lists them).
 
-![atem xml audio mapping](docs/screenshot-atem-xml-mapping.png)
+![atem virtuals](docs/screenshot-atem-virtuals.png)
 
-**File → Save As** in ATEM Software Control writes the switcher setup as XML, and **File → Restore** loads one back.
+**Switcher** (ATEM routers only): Program / Preview per M/E, **CUT**, **AUTO**, multiviewer windows and **Save startup state**. Aux and audio routing are on the grid.
 
-When the file has an audio mapping (elements carrying `id` + `sourceId`, as in `Profile/AudioMapping/AudioOutputs/Output`, with `AudioSources/Source` next to them), the XML tab shows it with the same **Grid / Crosspoint / Bulk / Changes** views as the live tab.
-- **XML only:** when an ATEM is connected, any output or source pair it does not list over the protocol is outlined and counted as *XML only*. Everything else can also be routed live.
-- **Copy live routing in** copies the switcher's current routing into the file. **Send to (switcher)** routes the switcher live to match the file and skips XML-only pairs.
-- **Presets:** **Store preset** saves the file's routing as a library preset. Any preset (library or switcher) can be loaded into a file. Live and XML presets share ids, so a preset made from a file can be recorded into a macro, and the reverse also works.
-- **Download edited XML:** the whole file with only the changed `sourceId` values rewritten. Every other byte stays the same.
-- **Download audio mapping only:** just the mapping inside its `Profile` wrapper, e.g. to restore while recording a macro (Blackmagic forum advice; untested by us).
-- **Raw elements** switches to the generic editor (any attribute of any element, or a section picked by element path) for files without that structure.
+![atem switcher](docs/screenshot-atem.png)
 
-**Limit:** the element names come from a third-party published Constellation 8K sample, not from Blackmagic documentation. Detection uses the attribute shape (`id` + `sourceId`), not the names. Restore an edited file to a switcher that isn't on air first.
+**Macro & XML:**
+- **Record to macro:** records the aux sources and every audio output pair as they are now into a macro slot on the switcher (start recording, one command per route, stop). Running that macro later restores the routing without Nexus Control.
+- **ATEM Software Control XML:** **Apply file to router** routes the file's audio mapping through the routing engine (as if typed in the grid; locks apply and skipped pairs are listed). **Export router routing to file** writes the current routing into the opened file (only `sourceId` values change) for a switcher that is not live.
+
+![atem macro and xml](docs/screenshot-atem-macro-xml.png)
+
+Control uses [`atem-connection`](https://github.com/Sofie-Automation/sofie-atem-connection) (Sofie / NRK, MIT licence). Audio routing uses its `AROC` support (since v3.3.0), the same commands the Bitfocus Companion ATEM module uses.
+
+### Tie lines and system routes
+
+![tie lines](docs/screenshot-tie-lines.png)
+
+**System → Tie lines** lists the cables between routers: a destination of one router to a source of another, on the levels it carries. Levels are matched by name, so `V, A1-A8` connects an ATEM's aux (video + 8 pairs) to an Ultrix source on V and A1–A8. Examples: Videohub out 12 → ATEM in 5 on V; ATEM Aux 6 on V, A1–A8 → Ultrix source 40. The **Carrying** column shows what is on each tie now.
+
+A source lives where it physically enters the system. Any routing grid offers the sources of routers that can reach it through tie lines (type-ahead; a name used on more than one router is offered as `Router/Name`). Routing one of them:
+- finds a path per level: fewest hops first, then a tie already carrying that source before a free one,
+- never breaks a tie that is in use (its far-end source is on a Destination, or feeds another tie, with a different signal),
+- skips ties whose sending destination is locked / protected,
+- routes every hop on TAKE (or at once in Direct routing). Levels with no usable path are skipped with the reason.
+
+![system route](docs/screenshot-grid-system-route.png)
+
+The cell shows the name where the signal enters (e.g. `Input 3` on an ATEM aux fed by a Videohub), and the tooltip shows the tie and the whole path. If any hop changes outside Nexus Control the route is listed under **Diverged system routes** in the Side panel. A take made directly on that destination ends the system route.
+
+**System → Signal flow** draws the routers as boxes and the tie lines between them (read-only; blue = in use).
+
+![signal flow](docs/screenshot-signal-flow.png)
 
 ### API
 
-Ports, M/Es, aux and windows are 0-based. Audio ids are atem-connection's full ids (`source or output id × 65536 + channel pair`).
-`GET|POST /api/bmd/devices {kind:'videohub'|'atem', name, host, port?, enabled?, simulator?}` · `PUT|DELETE /api/bmd/devices/:id` · `POST /api/bmd/devices/:id/reconnect` ·
-`POST /api/bmd/videohub/:id/route {output, input}` or `{routes:[…]}` · `PUT /api/bmd/videohub/:id/label {kind:'input'|'output', index, label}` · `PUT /api/bmd/videohub/:id/lock {output, mode:'lock'|'unlock'|'force'}` ·
-`POST /api/bmd/atem/:id/{program|preview} {me, input}` · `POST /api/bmd/atem/:id/{cut|auto} {me}` · `POST /api/bmd/atem/:id/aux {aux, input}` · `POST /api/bmd/atem/:id/multiview {mv, window, input}` ·
-`POST /api/bmd/atem/:id/audio-route {output, source}` or `{routes:[…]}` · `POST /api/bmd/atem/:id/audio-output-name {output, name}` · `POST /api/bmd/atem/:id/save-startup` ·
-`POST /api/bmd/atem/:id/audio-presets {name, routes?}` · `POST /api/bmd/audio-presets {name, routes}` (library) · `GET /api/bmd/audio-presets/:id` · `POST /api/bmd/audio-presets/:id/recall` · `DELETE /api/bmd/audio-presets/:id` ·
-`POST /api/bmd/atem/:id/audio-macro {index, name, preset?, overwrite?}` (record routing into macro `index`, 0-based) ·
-`POST /api/bmd/atem-xml/parse {xml, path?}` (includes `mapping`) · `POST /api/bmd/atem-xml/routes {xml, routes:{outputId: sourceId}}` · `POST /api/bmd/atem-xml/apply {xml, edits:[{el, attr, value, tag?}]}` · `POST /api/bmd/atem-xml/extract {xml, elements:[el]}`.
-Live device state is in `GET /api/state` / the WebSocket snapshot under `bmd`.
+Every routing / configuration endpoint works on the default router as before (`/api/take`, `/api/vsources…`, `/api/vdests…`, `/api/config/…`, `/api/locks/:dest`, `/api/policy`, `/api/divergence…`, `/api/follows…`, `/api/resync`, `/api/log`), and on any router as `/api/routers/:rid/…` (e.g. `POST /api/routers/3/take {vdest, vsource, levels?}`). Companion keeps working unchanged against the default router.
+- Routers: `GET|POST /api/routers {type:'ultrix'|'videohub'|'atem', name, host, port?, simulator?, enabled?, sources?, dests?, levels?}` · `PUT|DELETE /api/routers/:id` · `POST /api/routers/:id/reconnect` · `GET /api/routers/:id/state`.
+- Tie lines: `GET|POST /api/ties {name?, fromRouter, fromDest, toRouter, toSrc, levels?:'V, A1-A8'}` (ports 0-based) · `PUT|DELETE /api/ties/:id`.
+- System take: `POST /api/routers/:rid/take {vdest, vsource, srcRouter, levels?}` (`vsource` is a source of `srcRouter`); the result lists `routed`, `held`, `skipped` and the `paths`.
+- Videohub: `POST /api/routers/:rid/videohub/pull-labels` · `POST /api/routers/:rid/videohub/push-labels`.
+- ATEM: `POST /api/routers/:rid/atem/{program|preview} {me, input}` · `…/{cut|auto} {me}` · `…/multiview {mv, window, input}` · `…/save-startup` · `…/macro {index, name, overwrite?}` · `…/xml-to-router {xml}` · `…/xml-from-router {xml}`. Stateless XML helpers: `POST /api/bmd/atem-xml/{parse|apply|routes|extract}`.
+- `GET /api/state` / the WebSocket snapshot: top level = the default router (v0.11 shape), plus `routers`, `routerStates` (every router's snapshot incl. `tieIn` and `sysRoutes`), `ties` and `systemSources`.
+
+### Limits
+
+- The TSL tally / UMD hub and the Tally page stay on the default router.
+- An ATEM router always has 9 levels, also on models without audio routing (A1–A8 then have no ports).
+- Multi-hop divergence is flagged only (no automatic reassert of all hops yet). Ties are not released automatically when the last destination using them changes.
+- The v0.11 Videohub list / XY matrix pages, the ATEM audio crosspoint / bulk views and the audio presets are replaced by the router grid; Record to macro and the XML tool remain.
 
 ### Not tested on real hardware
 
-- **Videohub:** tested only against the built-in protocol simulator, which follows the v2.3 document. Not yet run against a real Videohub.
-- **ATEM:** program / preview / aux / multiview use long-standing atem-connection calls. Constellation audio routing uses atem-connection's AROC support, which has only been tested by its author on a TVS HD8. Nexus Control has been tested against an in-process fake, not a real switcher. Do the first audio routing test on a spare aux.
-- **MADI → aux pair live:** routing a MADI input pair to an aux SDI output pair over the protocol is untested on hardware. The ids are listed by the switcher, and Companion users report live aux routing on Constellation HD 2 M/E and 4K 4 M/E (aux 12 ch 15/16 ← talkback, [companion-module-bmd-atem#343](https://github.com/bitfocus/companion-module-bmd-atem/issues/343)).
-- **Record to macro:** that the switcher records audio routing commands into a macro comes from MixEffect's docs ("Set All Settings" while recording) and BMD forum posts. It is not tested by us.
-- **XML:** the structure comes from a third-party published sample, not a file of yours. Restore an edited file to a switcher that isn't on air first.
+- **Videohub:** tested against the built-in protocol simulator only.
+- **ATEM:** tested against an in-process fake. Audio routing (`AROC`) has been tested by atem-connection's author on a TVS HD8; routing a MADI input pair to an aux pair live is untested on hardware. Do the first test on a spare aux.
+- **Record to macro:** that the switcher records audio routing commands into a macro comes from MixEffect's docs and BMD forum posts.
+- **XML:** the structure comes from a third-party published Constellation 8K sample. Restore an edited file to a switcher that is not on air first.
 
 ### Constellation test checklist (spare aux, not on air)
 
-1. Add the ATEM by IP and open **ATEM → Audio routing**. Check that the output list (Aux 1…n × 8 pairs, MADI outs) and the source list (inputs × pairs, MADI 1…32, mic, talkback, program …) match the model.
-2. Set Aux *n* ch 1/2 ← an SDI input pair, then TAKE. Confirm it on a monitor or meter.
-3. Set Aux *n* ch 3/4 ← **MADI 5**, then TAKE. If the cell snaps back or the switcher ignores it, MADI → aux is not live on that firmware. Note it, and use the XML tab for it.
-4. **Bulk → Embed a source's pairs 1:1** (Input *n* → Aux *n*), then TAKE. All 8 pairs should follow.
-5. **Record to macro…** into an empty slot, change a route by hand, then run the macro from ATEM Software Control. The routing should come back.
-6. **File → Save As** in ATEM Software Control, then open the file in the XML tab. Check the grid, the XML-only count and that **Changes** is empty. Change one MADI pair, then **Download edited XML** and **File → Restore** it. Check the switcher.
+1. Add the ATEM under **Routers**, open it, and check **Router size**: aux outputs, MADI outputs, video sources and audio pairs should match the model.
+2. In the grid, type an SDI input pair (e.g. `Input 9 1/2`) in the A1 column of a spare aux. Confirm on a meter.
+3. Type `MADI 5` in that aux's A2 column. If the cell is flagged diverged or snaps back, MADI to aux is not live on that firmware; use **Macro & XML → Export router routing to file** and restore the file instead.
+4. Type the virtual (e.g. `CAM9`) in the All levels column: the aux picture and all 8 pairs should follow.
+5. **Record to macro** into an empty slot, change a route by hand, run the macro from ATEM Software Control: the routing should come back.
 
 ## Hardware test checklist (real Ultrix)
 
@@ -312,8 +328,8 @@ The SW-P-08 extended-command byte layout `[cmd, matrix, level, destHi, destLo, s
 - `src/engine/`: routing engine and SQLite store (sql.js/WASM, debounced atomic file writes)
 - `src/videohub/`: Videohub Ethernet Protocol parser, TCP driver (ACK/NAK, PING, reconnect) and protocol simulator
 - `src/atem/`: ATEM driver on atem-connection (switcher, aux, multiview, Fairlight audio routing, record to macro), in-process fake ATEM, offset-preserving ATEM XML editor with the audio-mapping model
-- `web/src/BmdAudio.tsx`: audio routing grid / crosspoint / bulk / changes views shared by the live and XML tabs; `test/fixtures/atem-mapping.ts`: synthetic Constellation-shaped XML generator
-- `src/bmd/`: Blackmagic device list, connections, audio routing presets
+- `src/routers/`: router types (Ultrix, Videohub, ATEM) as engines with their own prefixed tables, the router manager (CRUD, v0.11 migration, tie lines, system takes) and tie-line path finding (`paths.ts`)
+- `web/src/Routers.tsx` / `Atem.tsx`: routers, tie lines, signal flow, Blackmagic connection pages; ATEM switcher, macro and XML; `test/fixtures/atem-mapping.ts`: synthetic Constellation-shaped XML generator
 - `src/server/`: Fastify REST, `ws` WebSocket, single-account token auth
 - `web/`: React + AG Grid UI
 

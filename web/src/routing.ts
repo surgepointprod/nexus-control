@@ -155,3 +155,23 @@ export function levelRanges(levels: number[], names: string[]): string {
 // "V" and "A1" are different families, so V–A16 is never written; A1..A16 is.
 const sameFamily = (a = "", b = "") => a.replace(/\d+$/, "") === b.replace(/\d+$/, "") && /\d$/.test(a) && /\d$/.test(b);
 
+
+/** Sources of other routers that can reach this one through tie lines, as pseudo sources (id = SYS × router + id) so
+ *  the grid can route them by name. A name that is unique in the system is used as is; otherwise "Router/Name". */
+export const SYS = 1_000_000;
+export interface SysSource { router: number; routerName: string; id: number; name: string; kind: string; levels: string[] }
+export function systemNames<T extends NameState & { ties?: { fromRouter: number; toRouter: number }[]; systemSources?: SysSource[] }>(st: T, rid: number): T {
+  if (!st.ties?.length || !st.systemSources) return st;
+  const reach = new Set<number>([rid]); let grew = true;
+  while (grew) { grew = false; for (const t of st.ties) if (reach.has(t.toRouter) && !reach.has(t.fromRouter)) { reach.add(t.fromRouter); grew = true; } }
+  const remote = st.systemSources.filter((s) => s.router !== rid && reach.has(s.router) && s.levels.some((n) => st.levels.includes(n)));
+  if (!remote.length) return st;
+  const local = new Set(st.vsources.map((v) => norm(v.name))), count = new Map<string, number>();
+  for (const s of remote) count.set(norm(s.name), (count.get(norm(s.name)) ?? 0) + 1);
+  const extra: VSource[] = remote.map((s) => ({
+    id: SYS * s.router + s.id, kind: "source" as const,
+    name: !local.has(norm(s.name)) && count.get(norm(s.name)) === 1 ? s.name : `${s.routerName}/${s.name}`,
+    levels: Object.fromEntries(st.levels.map((n, i) => [i, n] as const).filter(([, n]) => s.levels.includes(n)).map(([i]) => [i, { t: "p", port: -1 } as Target])),
+  }));
+  return { ...st, vsources: [...st.vsources, ...extra] };
+}

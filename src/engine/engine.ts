@@ -1,6 +1,6 @@
 import { AlertGrouper } from "./alerts.js";
 import { EventEmitter } from "node:events";
-import { Store } from "./store.js";
+import type { Db } from "./store.js";
 
 /** p = a physical Ultrix source number (logical Sources); v = another source by id, optionally taking a different level of it. */
 export type Target = { t: "p"; port: number } | { t: "v"; id: number; level?: number };
@@ -47,7 +47,7 @@ export class Engine extends EventEmitter {
   private nextVs = 1;
   private nextVd = 1;
 
-  constructor(public store: Store, public router: RouterPort, public size: { sources: number; dests: number; levels: number }) {
+  constructor(public store: Db, public router: RouterPort, public size: { sources: number; dests: number; levels: number }) {
     super();
     this.levels = ["V", ...Array.from({ length: size.levels - 1 }, (_, i) => `A${i + 1}`)].slice(0, size.levels);
     this.tally = Array.from({ length: size.levels }, () => Array(size.dests).fill(-1));

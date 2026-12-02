@@ -1,7 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { AtemDevice, audioId } from "../src/atem/device.js";
 import { FakeAtem } from "../src/atem/fake.js";
-import { BmdHub } from "../src/bmd/hub.js";
 import { Store } from "../src/engine/store.js";
 
 const waitFor = async (fn: () => boolean, ms = 3000) => { const t = Date.now(); while (!fn()) { if (Date.now() - t > ms) throw new Error("timeout"); await new Promise((r) => setTimeout(r, 5)); } };
@@ -111,50 +110,5 @@ describe("ATEM: per-SDI-output routing, MADI sources, record to macro", () => {
     expect(fake.calls.at(-1)!.fn).toBe("macroStopRecord"); expect(fake.state!.macro!.macroRecorder!.isRecording).toBe(false);
     fake.state!.macro!.macroRecorder = { isRecording: true, macroIndex: 9 };
     await expect(dev.recordAudioMacro(3, "E", one)).rejects.toThrow(/already recording macro 10/);
-  });
-});
-
-describe("BmdHub: ATEM devices + audio routing presets", () => {
-  it("records a macro from the current routing or a stored preset; library presets hold XML routes", async () => {
-    const store = await Store.open(); const fakes: FakeAtem[] = [];
-    const hub = new BmdHub(store, { atemFactory: () => { const f = new FakeAtem(); fakes.push(f); return f; } });
-    await hub.start(); cleanup.push(() => hub.stop());
-    const d = await hub.create({ kind: "atem", name: "C8K", host: "10.0.0.51" }, "t");
-    await waitFor(() => hub.atem(d.id).a.status.connected);
-    const p = hub.savePreset(d.id, "From XML", "t", { [audioId(2001, 0)]: audioId(1502, 0), [audioId(2001, 1)]: audioId(3, 1), [audioId(2050, 0)]: 0 });
-    const r = await hub.recordMacro(d.id, { index: 7, name: "XML preset", preset: p.id }, "t");
-    expect(r.sent).toBe(2); // 2050 is not an output on this switcher
-    expect(fakes[0].macroOps[7].map((c) => c.args[1].sourceId)).toEqual([audioId(1502, 0), audioId(3, 1)]);
-    const all = await hub.recordMacro(d.id, { index: 8, name: "All" }, "t"); expect(all.sent).toBe(128);
-    const lib = hub.savePreset(0, "Library", "t", { [audioId(2002, 0)]: audioId(1501, 0) });
-    expect(hub.snapshot().audioLibrary.map((x: any) => x.name)).toEqual(["Library"]);
-    await expect(hub.recallPreset(lib.id, "t")).rejects.toThrow(/library preset/);
-    expect(() => hub.savePreset(0, "Bad", "t", { x: 1 } as any)).toThrow(/bad route/);
-    expect(() => hub.savePreset(0, "Empty", "t", {})).toThrow(/no routes/);
-  });
-  it("stores the live audio routing as a preset and recalls only what differs", async () => {
-    const store = await Store.open(); const fakes: FakeAtem[] = [];
-    const hub = new BmdHub(store, { atemFactory: () => { const f = new FakeAtem(); fakes.push(f); return f; } });
-    await hub.start(); cleanup.push(() => hub.stop());
-    const d = await hub.create({ kind: "atem", name: "Const 2ME", host: "10.0.0.50" }, "t");
-    await waitFor(() => hub.atem(d.id).a.status.connected);
-    const p = hub.savePreset(d.id, "Show A", "t");
-    expect(Object.keys(p.routes)).toHaveLength(128);
-    await hub.atem(d.id).a.audioRoute(audioId(2001, 0), audioId(3, 0)); await hub.atem(d.id).a.audioRoute(audioId(2002, 1), audioId(4, 1)); await tick();
-    fakes[0].calls = [];
-    expect(await hub.recallPreset(p.id, "t")).toEqual({ changed: 2 });
-    expect(fakes[0].calls.map((c) => c.args[0]).sort()).toEqual([audioId(2001, 0), audioId(2002, 1)].sort());
-    // persisted
-    const hub2 = new BmdHub(store); expect(hub2.presets.map((x) => x.name)).toEqual(["Show A"]); expect(hub2.devices.get(d.id)!.host).toBe("10.0.0.50");
-  });
-  it("validates device config", async () => {
-    const hub = new BmdHub(await Store.open());
-    await expect(hub.create({ kind: "atem", name: "" }, "t")).rejects.toThrow(/name required/);
-    await expect(hub.create({ kind: "videohub", name: "VH" }, "t")).rejects.toThrow(/IP address required/);
-    await expect(hub.create({ kind: "router", name: "x", host: "1.2.3.4" }, "t")).rejects.toThrow(/kind/);
-    await expect(hub.create({ kind: "videohub", name: "VH", host: "1.2.3.4", port: 70000 }, "t")).rejects.toThrow(/port/);
-    const d = await hub.create({ kind: "videohub", name: "VH", host: "1.2.3.4", enabled: false }, "t");
-    expect(d.port).toBe(9990);
-    await expect(hub.create({ kind: "atem", name: "vh", host: "1.2.3.5" }, "t")).rejects.toThrow(/exists/);
   });
 });

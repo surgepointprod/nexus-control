@@ -1,7 +1,5 @@
 // Headless screenshots of the running UI (requires `npm run build:web` and `npx playwright install chromium`).
-import fs from "node:fs"; import os from "node:os"; import path from "node:path";
 import { chromium } from "playwright";
-import { constellationXml } from "../test/fixtures/atem-mapping.js";
 import { startStack, waitFor } from "./harness.js";
 
 const s = await startStack({ sources: 48, dests: 40 });
@@ -49,33 +47,50 @@ try {
     await page.click(`[data-testid=tab-${tab}]`); await page.waitForTimeout(500);
     await page.screenshot({ path: `docs/screenshot-${file}.png` });
   }
-  // Blackmagic Videohub + ATEM (built-in simulators)
-  const vhd = await s.call("POST", "/api/bmd/devices", { kind: "videohub", name: "Smart Videohub", simulator: true });
-  const atd = await s.call("POST", "/api/bmd/devices", { kind: "atem", name: "Constellation 2ME", simulator: true });
-  await waitFor(async () => { const b = (await s.call("GET", "/api/state")).bmd; return b.every((d: any) => d.videohub?.synced || d.atem); });
-  for (const [i, l] of ["CAM 1", "CAM 2", "CAM 3", "CAM 4", "JIB", "STEADI", "GFX 1", "GFX 2", "PLAYBACK", "PGM"].entries()) await s.call("PUT", `/api/bmd/videohub/${vhd.id}/label`, { kind: "input", index: i, label: l });
-  for (const [i, l] of ["PROJ L", "PROJ R", "CONF MON", "REC 1", "REC 2", "STREAM", "LED WALL", "FOH MON"].entries()) await s.call("PUT", `/api/bmd/videohub/${vhd.id}/label`, { kind: "output", index: i, label: l });
-  await s.call("POST", `/api/bmd/videohub/${vhd.id}/route`, { routes: [{ output: 0, input: 9 }, { output: 1, input: 9 }, { output: 2, input: 6 }, { output: 3, input: 0 }, { output: 4, input: 1 }, { output: 5, input: 9 }, { output: 6, input: 7 }] });
-  await s.call("PUT", `/api/bmd/videohub/${vhd.id}/lock`, { output: 5, mode: "lock" });
-  const A = (o: number, p: number) => o * 65536 + p;
-  await s.call("POST", `/api/bmd/atem/${atd.id}/audio-route`, { routes: [{ output: A(2001, 1), source: A(1, 0) }, { output: A(2002, 0), source: A(2, 0) }, { output: A(2002, 1), source: A(2, 1) }, { output: A(2003, 0), source: A(1301, 0) }, { output: A(2004, 0), source: A(2801, 0) }] });
-  await s.call("POST", `/api/bmd/atem/${atd.id}/audio-presets`, { name: "Show A" });
-  await new Promise((r) => setTimeout(r, 300));
-  const shot = async (tab: string, file: string, prep?: () => Promise<void>) => { await page.click(`[data-testid=tab-${tab}]`); if (prep) await prep(); await page.waitForTimeout(400); await page.screenshot({ path: `docs/screenshot-${file}.png` }); };
-  await shot("bmd", "bmd-devices", async () => { await page.click("[data-testid=bmd-edit-Constellation\\ 2ME]"); });
-  await shot("vh", "videohub", async () => { await page.click("[data-testid=vh-view-list]"); await page.selectOption("[data-testid=vh-src-8]", "4"); });
-  await shot("vh", "videohub-matrix", async () => { await page.click("[data-testid=vh-view-matrix]"); });
-  await page.click("[data-testid=vh-view-list]");
+  // Multiple routers: a Videohub and an ATEM (built-in simulators) next to the Ultrix, tie lines between them
+  const vh = (await s.call("POST", "/api/routers", { type: "videohub", name: "Smart Videohub", simulator: true })).id;
+  const at = (await s.call("POST", "/api/routers", { type: "atem", name: "Constellation 2ME", simulator: true })).id;
+  const rst = (id: number) => s.call("GET", `/api/routers/${id}/state`);
+  await waitFor(async () => (await rst(vh)).vdests.length === 40 && (await rst(at)).vsources.length > 0, 6000, "routers");
+  let v = await rst(vh);
+  const byName = (xs: any[], n: string) => xs.find((x: any) => x.name === n);
+  for (const [i, l] of ["CAM 1", "CAM 2", "CAM 3", "CAM 4", "JIB", "STEADI", "GFX 1", "GFX 2", "PLAYBACK", "PGM"].entries()) await s.call("PATCH", `/api/routers/${vh}/vsources/${byName(v.vsources, `Input ${i + 1}`).id}`, { name: l });
+  for (const [i, l] of ["PROJ L", "PROJ R", "CONF MON", "REC 1", "REC 2", "STREAM", "LED WALL", "FOH MON"].entries()) await s.call("PATCH", `/api/routers/${vh}/vdests/${byName(v.vdests, `Output ${i + 1}`).id}`, { name: l });
+  await s.call("POST", `/api/routers/${vh}/videohub/push-labels`);
+  v = await rst(vh);
+  for (const [d, src] of [["PROJ L", "PGM"], ["PROJ R", "PGM"], ["CONF MON", "GFX 1"], ["REC 1", "CAM 1"], ["REC 2", "CAM 2"], ["STREAM", "PGM"], ["LED WALL", "GFX 2"]]) await s.call("POST", `/api/routers/${vh}/take`, { vdest: byName(v.vdests, d).id, vsource: byName(v.vsources, src).id });
+  await s.call("PUT", `/api/routers/${vh}/locks/${byName(v.vdests, "STREAM").id}`, { mode: "lock" });
+  let a = await rst(at);
+  const atake = (d: string, src: string, levels?: number[]) => s.call("POST", `/api/routers/${at}/take`, { vdest: byName(a.vdests, d).id, vsource: byName(a.vsources, src).id, levels });
+  await atake("AUX5", "BARS");
+  await atake("AUX1", "CAM1"); await atake("AUX2", "CAM2"); await atake("AUX3", "CAM3"); await atake("AUX3", "MADI 5", [2]); await atake("AUX3", "Microphone", [3]);
+  await atake("AUX4", "M1PG"); await atake("AUX4", "Program", [1]); await atake("AUX7", "CAM6 V"); await atake("AUX7", "Input 6 3/4", [1]);
+  await atake("MADI OUT 1", "Input 2 3/4"); await atake("MADI OUT 2", "Program");
+  const in5 = a.portmap.video.indexOf("Camera 5");
+  await s.call("POST", "/api/ties", { name: "VH 12 to ATEM IN5", fromRouter: vh, fromDest: 11, toRouter: at, toSrc: in5, levels: "V" });
+  await s.call("POST", "/api/ties", { name: "VH 13 to ATEM IN6", fromRouter: vh, fromDest: 12, toRouter: at, toSrc: a.portmap.video.indexOf("Camera 6"), levels: "V" });
+  await s.call("POST", "/api/ties", { name: "ATEM AUX6 to Ultrix 40", fromRouter: at, fromDest: a.portmap.dests.indexOf("Aux 6"), toRouter: 1, toSrc: 39, levels: "V, A1-A8" });
+  await s.call("POST", `/api/routers/${at}/take`, { vdest: byName(a.vdests, "AUX5").id, vsource: byName(v.vsources, "JIB").id, srcRouter: vh });
+  await s.call("POST", "/api/take", { vdest: vd("DST 014"), vsource: byName(a.vsources, "CAM4").id, srcRouter: at });
+  await new Promise((r) => setTimeout(r, 400));
+  await page.setViewportSize({ width: 1900, height: 900 });
+  const shot = async (tab: string, file: string, prep?: () => Promise<void>) => { await page.click(`[data-testid=tab-${tab}]`); if (prep) await prep(); await page.waitForTimeout(500); await page.screenshot({ path: `docs/screenshot-${file}.png` }); };
+  await page.selectOption("[data-testid=router-select]", String(at));
+  await shot("grid", "atem-grid", async () => { await page.waitForSelector('[data-testid=routing-grid] .ag-header-cell[col-id="8"]', { state: "attached" }); });
+  await shot("sources", "atem-sources");
+  await shot("virtuals", "atem-virtuals");
   await shot("atem", "atem", async () => { await page.click("[data-testid=atem-tab-switcher]"); });
-  await shot("atem", "atem-audio", async () => { await page.click("[data-testid=atem-tab-audio]"); await page.selectOption("[data-testid='audio-Aux 5-1/2']", String(A(5, 0))); });
-  await shot("atem", "atem-audio-xpt", async () => { await page.click("[data-testid=audio-view-xpt]"); await page.selectOption("[data-testid=audio-xpt-out]", "2003"); });
-  await shot("atem", "atem-audio-bulk", async () => { await page.click("[data-testid=audio-view-bulk]"); await page.click("[data-testid=audio-macro-open]"); });
-  await page.click("[data-testid=audio-macro-open]"); await page.click("[data-testid=audio-view-grid]");
-  {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shot-")); const f = path.join(dir, "constellation-8k.xml"); fs.writeFileSync(f, constellationXml({ auxes: 24, inputs: 20 }));
-    await shot("atem", "atem-xml-mapping", async () => { await page.click("[data-testid=atem-tab-xml]"); await page.setInputFiles("[data-testid=xml-file]", f); await page.waitForSelector("[data-testid=xml-mapping]"); await page.click("[data-testid=xmlmap-view-grid]"); await page.click("[data-testid=xmlmap-kind-Aux]"); await page.selectOption("[data-testid='xmlmap-Aux3-5/6']", String(A(1505, 0))); await page.selectOption("[data-testid='xmlmap-Aux14-1/2']", String(A(4, 2))); });
-  }
+  await shot("atem", "atem-macro-xml", async () => { await page.click("[data-testid=atem-tab-macro]"); });
   await page.click("[data-testid=atem-tab-switcher]");
+  await page.selectOption("[data-testid=router-select]", String(vh));
+  await shot("grid", "videohub-grid");
+  await shot("conn", "videohub-connection");
+  await page.selectOption("[data-testid=router-select]", "1");
+  await shot("grid", "grid-system-route", async () => { await page.hover(`.ag-row[row-id="${vd("DST 014")}"] .ag-cell[col-id="0"]`); await page.waitForSelector(".ag-tooltip", { timeout: 4000 }).catch(() => {}); });
+  await shot("routers", "routers");
+  await shot("ties", "tie-lines");
+  await shot("flow", "signal-flow");
+  await page.click("[data-testid=tab-grid]");
   await browser.close();
-  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection,bmd-devices,videohub,videohub-matrix,atem,atem-audio,atem-audio-xpt,atem-audio-bulk,atem-xml-mapping}.png");
+  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection,atem-grid,atem-sources,atem-virtuals,atem,atem-macro-xml,videohub-grid,videohub-connection,grid-system-route,routers,tie-lines,signal-flow}.png");
 } finally { await s.stop(); }

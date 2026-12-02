@@ -150,14 +150,17 @@ export class AtemDevice extends EventEmitter {
    * stop recording. Running that macro later (from the ATEM, a panel, Companion …) restores the routing without Nexus.
    * Every listed route is sent, including ones already in place, so the macro holds the complete state.
    */
-  async recordAudioMacro(index: number, name: string, routes: { output: number; source: number }[], opts: { description?: string; overwrite?: boolean } = {}) {
-    const st = this.st(); const ar = st.fairlight?.audioRouting; if (!ar) throw new Error("this ATEM does not report audio routing");
+  async recordAudioMacro(index: number, name: string, routes: { output: number; source: number }[], opts: { description?: string; overwrite?: boolean; aux?: { bus: number; source: number }[] } = {}) {
+    const st = this.st(); const ar = st.fairlight?.audioRouting ?? { outputs: {}, sources: {} } as NonNullable<NonNullable<AtemStateLite["fairlight"]>["audioRouting"]>;
+    if (routes.length && !st.fairlight?.audioRouting) throw new Error("this ATEM does not report audio routing");
+    const aux = opts.aux ?? [];
     const slots = st.macro?.macroProperties ?? []; const nm = String(name ?? "").trim().slice(0, 63);
     if (!nm) throw new Error("macro name required");
     if (!Number.isInteger(index) || index < 0 || (slots.length && index >= slots.length)) throw new Error(`macro ${index + 1} does not exist (this ATEM has ${slots.length})`);
     if (st.macro?.macroRecorder?.isRecording) throw new Error(`the ATEM is already recording macro ${st.macro.macroRecorder.macroIndex + 1}`);
     if (slots[index]?.isUsed && !opts.overwrite) throw new Error(`macro ${index + 1} "${slots[index]!.name}" already exists — tick overwrite to replace it`);
-    if (!routes.length) throw new Error("nothing to record");
+    if (!routes.length && !aux.length) throw new Error("nothing to record");
+    for (const x of aux) if (x.bus < 0 || x.bus >= st.video.auxilliaries.length || !st.inputs[x.source]) throw new Error(`aux ${x.bus + 1} ← ${x.source} is not valid on this ATEM`);
     for (const r of routes) {
       if (!ar.outputs[r.output]) throw new Error(`audio output ${r.output} does not exist on this ATEM`);
       if (!ar.sources[r.source]) throw new Error(`audio source ${r.source} does not exist on this ATEM`);
@@ -165,7 +168,10 @@ export class AtemDevice extends EventEmitter {
     const a = this.live();
     await a.macroStartRecord(index, nm, String(opts.description ?? "Recorded by Nexus Control").slice(0, 255));
     let sent = 0;
-    try { for (const r of routes) { await a.setFairlightAudioRoutingOutputProperties(r.output, { sourceId: r.source }); sent++; } }
+    try {
+      for (const x of aux) { await a.setAuxSource(x.source, x.bus); sent++; }
+      for (const r of routes) { await a.setFairlightAudioRoutingOutputProperties(r.output, { sourceId: r.source }); sent++; }
+    }
     finally { await a.macroStopRecord(); }
     return { index, name: nm, sent };
   }
