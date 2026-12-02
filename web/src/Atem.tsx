@@ -49,18 +49,16 @@ function MacroXml({ state, act, setMsg }: any) {
   const [file, setFile] = useState<{ name: string; xml: string } | null>(null);
   const inp = useRef<HTMLInputElement>(null);
   return <div className="bulk" data-testid="atem-tools">
-    <div className="bulk-card macro-rec" data-testid="macro-card"><h4>Record to macro</h4>
-      <span className="muted">Aux sources and every audio output pair as they are now, recorded into a macro on the switcher.</span>
+    <div className="bulk-card macro-rec" data-testid="macro-card"><h4 title="Records the aux sources and every audio output pair as they are now into a macro on the switcher">Record to macro</h4>
       <label>Slot <select data-testid="macro-index" value={idx} onChange={(e) => setIdx(+e.target.value)}>{a.macros.map((m: any) => <option key={m.index} value={m.index}>{m.index + 1}{m.used ? ` · ${m.name}` : ""}</option>)}</select></label>
       <label>Name <input data-testid="macro-name" value={name} onChange={(e) => setName(e.target.value)} /></label>
       <label className="toggle"><input type="checkbox" checked={over} onChange={(e) => setOver(e.target.checked)} /> Overwrite a used slot</label>
       <button className="primary" data-testid="macro-record" disabled={!name.trim()} onClick={async () => { const r = await act("macro", { index: idx, name, overwrite: over }); if (r) setMsg({ text: `macro ${r.index + 1} "${r.name}" recorded with ${r.sent} commands` }); }}>Record</button></div>
-    <div className="bulk-card" data-testid="xml-card"><h4>ATEM Software Control XML</h4>
-      <span className="muted">Apply a saved file's audio routing to this router (through the routing engine, like typing it in the grid), or write the current routing into a file for a switcher that is not live.</span>
+    <div className="bulk-card" data-testid="xml-card"><h4 title="Apply a saved file's audio routing to this router, or write the current routing into a file">ATEM Software Control XML</h4>
       <button data-testid="xml-open" onClick={() => inp.current?.click()}>Open XML file…</button>
       <input ref={inp} type="file" accept=".xml,application/xml,text/xml" style={{ display: "none" }} data-testid="xml-file" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) setFile({ name: f.name, xml: await f.text() }); }} />
       {file && <span className="mono muted" data-testid="xml-name">{file.name} · {(file.xml.length / 1024).toFixed(0)} KB</span>}
-      <button data-testid="xml-apply" disabled={!file} onClick={async () => { try { const r = await api("POST", `/api/routers/${state.routerId}/atem/xml-to-router`, { xml: file!.xml }); setMsg({ text: `${r.routed} routed, ${r.same} unchanged${r.skipped.length ? ` · skipped ${r.skipped.length}: ${r.skipped.slice(0, 5).join(", ")}${r.skipped.length > 5 ? " …" : ""}` : ""}`, error: r.skipped.length > 0 }); } catch (x: any) { setMsg({ text: x.message, error: true }); } }}>Apply file to router</button>
+      <button data-testid="xml-apply" disabled={!file} title="Route this file's audio mapping through the routing engine, as if typed in the grid" onClick={async () => { try { const r = await api("POST", `/api/routers/${state.routerId}/atem/xml-to-router`, { xml: file!.xml }); setMsg({ text: `${r.routed} routed, ${r.same} unchanged${r.skipped.length ? ` · skipped ${r.skipped.length}: ${r.skipped.slice(0, 5).join(", ")}${r.skipped.length > 5 ? " …" : ""}` : ""}`, error: r.skipped.length > 0 }); } catch (x: any) { setMsg({ text: x.message, error: true }); } }}>Apply file to router</button>
       <button data-testid="xml-export" disabled={!file} title="The opened file with its audio routing replaced by the router's current routing" onClick={async () => { try { const r = await api("POST", `/api/routers/${state.routerId}/atem/xml-from-router`, { xml: file!.xml }); saveFile(file!.name.replace(/\.xml$/i, "") + "-routing.xml", r.xml); setMsg({ text: `${r.changed} routes written${r.notInFile ? ` · ${r.notInFile} outputs not in the file` : ""}` }); } catch (x: any) { setMsg({ text: x.message, error: true }); } }}>Export router routing to file</button></div>
   </div>;
 }

@@ -50,12 +50,6 @@ export function RoutersPage({ state, setMsg, onPick }: { state: any; setMsg: Msg
       {f.type !== "ultrix" && <label className="toggle"><input type="checkbox" checked={f.enabled} onChange={(e) => F("enabled", e.target.checked)} /> Enabled</label>}
       <button className="primary" data-testid="router-save" onClick={save}>Save</button><button onClick={() => setF(null)}>Cancel</button>
     </div>}
-    <div className="cfg-note">
-      <p>Each router has its own Sources, Destinations, Virtuals, Buses and routing grid. Pick the router in the sidebar.</p>
-      <p><b>Videohub</b>: one level, V. Sources are inputs, destinations are outputs. Locks become Videohub locks.<br />
-        <b>ATEM</b>: level V is the aux (SDI) output video; A1–A8 are the embedded pairs 1/2 to 15/16 of each aux, and MADI outputs on their pairs. Program, preview, M/E and multiview stay on the Switcher page.<br />
-        Names are created from the device the first time it connects (Configuration lists, generate again from Router connection).</p>
-    </div>
   </div>;
 }
 
@@ -97,7 +91,7 @@ export function TiesPage({ state, setMsg }: { state: any; setMsg: Msg }) {
           <td><PortInput value={t.fromDest} rs={rs(t.fromRouter)} kind="dest" onChange={(p) => put(t, { fromDest: p })} /></td><td className="muted">→</td>
           <td><RSel value={t.toRouter} onChange={(v: number) => put(t, { toRouter: v })} /></td>
           <td><PortInput value={t.toSrc} rs={rs(t.toRouter)} kind="src" onChange={(p) => put(t, { toSrc: p })} /></td>
-          <td><input className="mono" defaultValue={levelText(t.levels)} onBlur={(e) => e.target.value !== levelText(t.levels) && put(t, { levels: e.target.value })} style={{ width: 110 }} /></td>
+          <td><input className="mono" title="Levels this cable carries, matched by name. Ranges: V, A1-A8" defaultValue={levelText(t.levels)} onBlur={(e) => e.target.value !== levelText(t.levels) && put(t, { levels: e.target.value })} style={{ width: 110 }} /></td>
           <td>{onAir(t)}</td>
           <td><button onClick={() => confirm(`Delete tie line ${t.name}?`) && api("DELETE", `/api/ties/${t.id}`).catch((e) => setMsg({ text: e.message, error: true }))}>Delete</button></td></tr>)}
         <tr className="new-row" data-testid="tie-new">
@@ -106,13 +100,9 @@ export function TiesPage({ state, setMsg }: { state: any; setMsg: Msg }) {
           <td><PortInput key={`f${nf.fromRouter}`} testId="tie-from-dest" value={nf.fromDest} rs={rs(nf.fromRouter)} kind="dest" onChange={(p) => setNf({ ...nf, fromDest: p })} /></td><td className="muted">→</td>
           <td><RSel testId="tie-to-router" value={nf.toRouter} onChange={(v: number) => setNf({ ...nf, toRouter: v })} /></td>
           <td><PortInput key={`t${nf.toRouter}`} testId="tie-to-src" value={nf.toSrc} rs={rs(nf.toRouter)} kind="src" onChange={(p) => setNf({ ...nf, toSrc: p })} /></td>
-          <td><input data-testid="tie-levels" className="mono" placeholder="all common" value={nf.levels} onChange={(e) => setNf({ ...nf, levels: e.target.value })} style={{ width: 110 }} /></td>
+          <td><input data-testid="tie-levels" className="mono" placeholder="all common" title="Levels this cable carries, matched by name. Ranges: V, A1-A8" value={nf.levels} onChange={(e) => setNf({ ...nf, levels: e.target.value })} style={{ width: 110 }} /></td>
           <td /><td><button className="primary" data-testid="tie-add" onClick={() => api("POST", "/api/ties", nf).then((t) => { setMsg({ text: `tie line ${t.name} added` }); setNf({ ...nf, name: "", fromDest: -1, toSrc: -1 }); }).catch((e) => setMsg({ text: e.message, error: true }))}>Add</button></td></tr>
       </tbody></table>
-    <div className="cfg-note">
-      <p>A tie line is a cable from a destination of one router to a source of another, on the levels it carries (matched by name: V, A1 …). Levels can be written as ranges, e.g. <code>V, A1-A8</code>.</p>
-      <p>Route a source of another router from any routing grid by its name: Nexus Control finds the shortest path, reuses a tie already carrying that source, prefers free ties, never breaks a tie in use and skips ties whose sending destination is locked. All hops are routed on TAKE; the path is in the cell tooltip.</p>
-    </div>
   </div>;
 }
 function levelText(ls: string[]) {
@@ -129,32 +119,41 @@ export function FlowPage({ state }: { state: any }) {
     for (let k = 0; k < routers.length; k++) for (const t of ties) if ((rank.get(t.toRouter) ?? 0) < (rank.get(t.fromRouter) ?? 0) + 1) rank.set(t.toRouter, Math.min(routers.length, (rank.get(t.fromRouter) ?? 0) + 1));
     const cols = new Map<number, number[]>(); for (const r of routers) { const c = rank.get(r.id)!; cols.set(c, [...(cols.get(c) ?? []), r.id]); }
     const pos = new Map<number, { x: number; y: number }>();
-    for (const [c, ids] of cols) ids.forEach((id, i) => pos.set(id, { x: 30 + c * 300, y: 30 + i * 140 }));
-    const w = Math.max(...[...pos.values()].map((p) => p.x)) + 230, h = Math.max(...[...pos.values()].map((p) => p.y)) + 120;
+    for (const [c, ids] of cols) ids.forEach((id, i) => pos.set(id, { x: 30 + c * 320, y: 30 + i * 140 }));
+    const w = Math.max(...[...pos.values()].map((p) => p.x), 0) + 270, h = Math.max(...[...pos.values()].map((p) => p.y), 0) + 120;
     return { pos, w, h };
   }, [routers, ties]);
-  const W = 200, H = 84;
+  const W = 228, H = 84;
   const pairs = new Map<string, any[]>(); for (const t of ties) pairs.set(`${t.fromRouter}>${t.toRouter}`, [...(pairs.get(`${t.fromRouter}>${t.toRouter}`) ?? []), t]);
   const onAir = (t: any) => { const st = state.routerStates?.[t.toRouter]; return t.levels.some((n: string) => { const x = st?.tieIn?.[`${st.levels.indexOf(n)}:${t.toSrc}`]; return x && x.name !== "—"; }); };
   return <div data-testid="flow-page">
     <svg className="flow" width={layout.w} height={layout.h} data-testid="flow-svg">
-      <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7a8494" /></marker></defs>
+      <title>Edit tie lines under Tie lines. A highlighted (blue) tie is in use.</title>
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7a8494" /></marker>
+        {routers.map((r) => { const p = layout.pos.get(r.id)!; return <clipPath key={r.id} id={`flow-clip-${r.id}`}><rect x={p.x + 8} y={p.y + 4} width={W - 16} height={H - 8} rx={4} /></clipPath>; })}
+      </defs>
       {[...pairs].map(([k, ts], i) => {
         const [a, b] = k.split(">").map(Number); const pa = layout.pos.get(a), pb = layout.pos.get(b); if (!pa || !pb) return null;
         const back = pb.x <= pa.x; const x1 = pa.x + W, y1 = pa.y + H / 2 + (i % 3) * 6 - 6, x2 = back ? pb.x + W : pb.x, y2 = pb.y + H / 2 + (i % 3) * 6 - 6;
         const mx = back ? Math.max(x1, x2) + 60 : (x1 + x2) / 2;
         const used = ts.filter(onAir).length; const lv = [...new Set(ts.flatMap((t) => t.levels))] as string[];
-        return <g key={k} data-testid={`flow-edge-${a}-${b}`}><path d={back ? `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}` : `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`} className={`flow-edge ${used ? "used" : ""}`} markerEnd="url(#arr)" />
+        return <g key={k} data-testid={`flow-edge-${a}-${b}`}>
+          <title>{ts.map((t: any) => t.name).join(", ")} · {levelText(lv)} · {used} in use. Edit under Tie lines.</title>
+          <path d={back ? `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}` : `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`} className={`flow-edge ${used ? "used" : ""}`} markerEnd="url(#arr)" />
           <text x={mx} y={(y1 + y2) / 2 - 6} className="flow-lbl" textAnchor="middle">{ts.length} tie{ts.length === 1 ? "" : "s"} · {levelText(lv)}</text>
           <text x={mx} y={(y1 + y2) / 2 + 8} className="flow-lbl muted" textAnchor="middle">{used} in use</text></g>;
       })}
-      {routers.map((r) => { const p = layout.pos.get(r.id)!; return <g key={r.id} data-testid={`flow-node-${r.name}`}>
+      {routers.map((r) => { const p = layout.pos.get(r.id)!; const tip = `${r.name} · ${TYPE_LONG[r.type]} · ${r.size.dests} × ${r.size.sources} · ${r.levels.length} level${r.levels.length === 1 ? "" : "s"} · ${r.status?.label ?? ""}`;
+        return <g key={r.id} data-testid={`flow-node-${r.name}`}>
+        <title>{tip}</title>
         <rect x={p.x} y={p.y} width={W} height={H} rx={6} className={`flow-node ${r.status?.up ? "up" : "down"}`} />
-        <text x={p.x + 12} y={p.y + 22} className="flow-name">{r.name}</text>
-        <text x={p.x + 12} y={p.y + 42} className="flow-sub">{TYPE_LONG[r.type]}</text>
-        <text x={p.x + 12} y={p.y + 62} className="flow-sub mono">{r.size.dests} × {r.size.sources} · {r.levels.length} lvl · {r.status?.label}</text></g>; })}
+        <g clipPath={`url(#flow-clip-${r.id})`}>
+          <text x={p.x + 12} y={p.y + 22} className="flow-name">{r.name}</text>
+          <text x={p.x + 12} y={p.y + 42} className="flow-sub">{TYPE_LONG[r.type]}</text>
+          <text x={p.x + 12} y={p.y + 62} className="flow-sub mono">{r.size.dests} × {r.size.sources} · {r.levels.length} lvl</text>
+        </g></g>; })}
     </svg>
-    <div className="cfg-note"><p>Read-only. Edit tie lines under System, Tie lines. A tie is in use when its far-end source carries a signal.</p></div>
   </div>;
 }
 
@@ -191,7 +190,7 @@ export function BmdSizePage({ state }: { state: any }) {
   const pm = state.portmap; const d = state.device ?? {};
   const rows: [string, string[]][] = state.routerType === "atem" ? [["Destinations", pm?.dests ?? []], ["Video sources (V)", pm?.video ?? []], ["Audio sources (A1–A8)", pm?.audio ?? []]] : [["Outputs", d.outputLabels ?? []], ["Inputs", d.inputLabels ?? []]];
   return <div data-testid="bmd-size">
-    <div className="cfg-note"><p>The size follows the device: {state.size.dests} destinations × {state.size.sources} sources, levels {state.levels.join(" ")}.{state.routerType === "atem" ? " Port numbers are given once per device id and kept, so a firmware update or new MADI card does not move existing ports." : ""}</p></div>
+    <div className="cfg-size"><span className="mono" title={state.routerType === "atem" ? "Port numbers are given once per device id and kept, so a firmware update or a new MADI card does not move existing ports." : undefined}>{state.size.dests} destinations × {state.size.sources} sources · {state.levels.join(" ")}</span></div>
     <div className="port-tables">{rows.map(([h, xs]) => <table key={h} className="tokens"><thead><tr><th>#</th><th>{h}</th></tr></thead><tbody>{xs.map((n, i) => <tr key={i}><td className="mono">{i + 1}</td><td>{n}</td></tr>)}</tbody></table>)}</div>
   </div>;
 }
