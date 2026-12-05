@@ -584,20 +584,23 @@ function tslPill(s: any) {
   if (s.out) parts.push(<span key="o" className={`pill ${s.out.error ? "down" : s.out.connected ? "up" : "idle"}`} title={s.out.error ?? `last sent ${ago(s.out.lastTx)}`}>OUT {s.out.error ? "error" : s.out.connected ? "sending" : "connecting"}</span>);
   return <span data-testid={`tsl-status-${s.name}`}>{parts}</span>;
 }
-function MapEditor({ label, rows, onChange, state, testId }: any) {
+function MapEditor({ label, rows, onChange, state, testId, showMe }: any) {
   const set = (i: number, k: string, v: any) => onChange(rows.map((r: any, j: number) => (j === i ? { ...r, [k]: v } : r)));
   const routers: any[] = state.routers ?? [];
+  const meOn = !!showMe && state.settings?.tallySplit === "perMe";
+  const meN = Math.max(2, state.atemMes ?? 0, ...rows.map((r: any) => (r.me ?? -1) + 1));
   const destsOf = (router: number) => (state.routerStates?.[router]?.vdests ?? (router === 1 ? state.vdests : [])) as any[];
   return <div className="tsl-map" data-testid={testId}>
     <h4>{label}</h4>
-    <table className="tokens"><thead><tr><th>TSL address</th>{routers.length > 1 && <th>Router</th>}<th>Destination</th><th></th></tr></thead><tbody>
+    <table className="tokens"><thead><tr><th>TSL address</th>{routers.length > 1 && <th>Router</th>}<th>Destination</th>{meOn && <th>M/E</th>}<th></th></tr></thead><tbody>
       {rows.map((r: any, i: number) => <tr key={i}>
         <td><input type="number" min={0} value={r.addr} data-testid={`${testId}-addr-${i}`} onChange={(e) => set(i, "addr", e.target.value === "" ? "" : +e.target.value)} /></td>
         {routers.length > 1 && <td><select value={r.router ?? 1} data-testid={`${testId}-router-${i}`} onChange={(e) => onChange(rows.map((x: any, j: number) => (j === i ? { ...x, router: +e.target.value, vdest: "" } : x)))}>{routers.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></td>}
         <td><select value={r.vdest ?? ""} data-testid={`${testId}-dest-${i}`} onChange={(e) => set(i, "vdest", +e.target.value)}><option value="">—</option>{destsOf(r.router ?? 1).map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></td>
+        {meOn && <td><select value={r.me ?? ""} data-testid={`${testId}-me-${i}`} title="Which M/E's program / preview this address carries" onChange={(e) => set(i, "me", e.target.value === "" ? null : +e.target.value)}><option value="">{state.settings?.tallyMes?.length ? "Selected M/Es" : "All M/Es"}</option>{Array.from({ length: meN }, (_, k) => <option key={k} value={k}>M/E {k + 1}</option>)}</select></td>}
         <td><button className="lockbtn" onClick={() => onChange(rows.filter((_: any, j: number) => j !== i))}>✕</button></td></tr>)}
     </tbody></table>
-    <button data-testid={`${testId}-add`} onClick={() => { const last = rows[rows.length - 1]; onChange([...rows, { addr: last && last.addr !== "" ? +last.addr + 1 : 1, router: last?.router ?? 1, vdest: "" }]); }}>+ Row</button>
+    <button data-testid={`${testId}-add`} onClick={() => { const last = rows[rows.length - 1]; onChange([...rows, { addr: last && last.addr !== "" ? +last.addr + 1 : 1, router: last?.router ?? 1, me: last?.me ?? null, vdest: "" }]); }}>+ Row</button>
   </div>;
 }
 function TslPage({ state, setMsg }: any) {
@@ -660,8 +663,8 @@ function TslPage({ state, setMsg }: any) {
         {ins && <label>Offline after (s, 0 = never)<input type="number" min={0} data-testid="tsl-timeout" value={edit.timeoutS} onChange={(e) => F("timeoutS", +e.target.value)} /></label>}
       </div>
       <div className="tsl-maps">
-        {ins && <MapEditor label="Tally in: address → destination" rows={edit.inMap} onChange={(r: any) => F("inMap", r)} state={state} testId="tsl-inmap" />}
-        {outs && !(edit.direction === "both" && edit.outUsesInMap) && <MapEditor label="UMD out: address → destination" rows={edit.outMap} onChange={(r: any) => F("outMap", r)} state={state} testId="tsl-outmap" />}
+        {ins && <MapEditor label="Tally in: address → destination" rows={edit.inMap} onChange={(r: any) => F("inMap", r)} state={state} testId="tsl-inmap" showMe={edit.direction === "both" && edit.outUsesInMap} />}
+        {outs && !(edit.direction === "both" && edit.outUsesInMap) && <MapEditor label="UMD out: address → destination" rows={edit.outMap} onChange={(r: any) => F("outMap", r)} state={state} testId="tsl-outmap" showMe />}
         {ins && edit.id && <div className="tsl-map"><h4>Received ({seen.length})</h4><div className="tsl-tablewrap" data-testid="tsl-seen-box"><table className="tokens" data-testid="tsl-seen"><thead><tr><th>Address</th><th>Tally</th><th>Text</th><th>From</th><th>Destination</th></tr></thead><tbody>
           {seen.length ? seen.map((r) => <tr key={r.addr}><td className="mono">{r.addr}</td><td>{r.pgm && <i className="tl pgm" />}{r.pvw && <i className="tl pvw" />}</td><td>{r.text}</td><td className="mono">{r.from}</td>
             <td>{r.vdest != null ? ((state.routerStates?.[r.router ?? 1]?.vdests ?? state.vdests).find((v: any) => v.id === r.vdest)?.name ?? `VD ${r.vdest}`) + ((state.routers?.length ?? 1) > 1 ? ` (${(state.routers ?? []).find((x: any) => x.id === (r.router ?? 1))?.name ?? ""})` : "") : <button onClick={() => F("inMap", [...edit.inMap, { addr: r.addr, router: 1, vdest: "" }])}>Map…</button>}</td></tr>) : <tr><td colSpan={5} className="muted">Nothing received.</td></tr>}</tbody></table></div></div>}
@@ -703,7 +706,15 @@ function PacketLog({ setMsg }: any) {
 }
 function SettingsPage({ state, setMsg }: any) {
   const on = !!state.settings?.reassertSysRoutes;
+  const split = state.settings?.tallySplit === "perMe", mes: number[] = state.settings?.tallyMes ?? [], n = Math.max(2, state.atemMes ?? 0);
+  const put = (b: any) => api("PUT", "/api/settings", b).catch((x: any) => setMsg({ text: x.message, error: true }));
+  const picked = (i: number) => !mes.length || mes.includes(i);
+  const toggle = (i: number) => { const cur = Array.from({ length: n }, (_, k) => k).filter(picked); const next = cur.includes(i) ? cur.filter((k) => k !== i) : [...cur, i].sort((a, b) => a - b); if (next.length) put({ tallyMes: next.length === n ? [] : next }); };
   return <div className="tsl-page" data-testid="settings-page">
+    <div className="cfg-size" data-testid="set-tally">
+      <label title="Combined: any M/E's program / preview is tally. Per M/E: the M/Es ticked here drive the shared tally (Tally page, grid), and each TSL out row can pick its own M/E.">ATEM tally <select data-testid="set-tally-split" value={split ? "perMe" : "combined"} onChange={(e) => put({ tallySplit: e.target.value })}><option value="combined">Combined</option><option value="perMe">Per M/E</option></select></label>
+      {split && Array.from({ length: n }, (_, i) => <label key={i} className="toggle" title={`M/E ${i + 1} drives the shared tally`}><input type="checkbox" data-testid={`set-tally-me-${i}`} checked={picked(i)} onChange={() => toggle(i)} /> M/E {i + 1}</label>)}
+    </div>
     <label className="toggle" title="When a hop of a system route (a take across tie lines) is changed on the device or by another controller, send it again automatically. Limited to 3 times a minute per route, then it is flagged and left alone. Off: the route is only flagged as diverged.">
       <input type="checkbox" data-testid="set-reassert" checked={on} onChange={(e) => api("PUT", "/api/settings", { reassertSysRoutes: e.target.checked }).then(() => setMsg({ text: `Reassert system routes: ${e.target.checked ? "on" : "off"}` })).catch((x: any) => setMsg({ text: x.message, error: true }))} /> Reassert system routes changed outside Nexus Control</label>
   </div>;
@@ -714,15 +725,18 @@ function TallyPage({ state, setMsg }: any) {
   const list = state.vsources.filter((v: any) => v.name.toLowerCase().includes(q.toLowerCase()));
   const set = (id: number, s: string | null) => api("PUT", `/api/tally/override/${id}`, { state: s }).catch((e: any) => setMsg({ text: e.message, error: true }));
   const n = Object.keys(ov).length;
+  const perMe = state.settings?.tallySplit === "perMe", meMaps: any[] = perMe ? Array.from({ length: Math.max(2, state.atemMes ?? 0) }, (_, i) => state.srcTallyMe?.[i] ?? {}) : [], meSel: number[] = state.settings?.tallyMes ?? [];
+  const dots = (t?: string) => <>{(t === "pgm" || t === "both") && <i className="tl pgm" />}{(t === "pvw" || t === "both") && <i className="tl pvw" />}</>;
   return <div className="tally-page" data-testid="tally-page">
     <div className="cfg-size"><input placeholder="filter sources" value={q} onChange={(e) => setQ(e.target.value)} />
       <button data-testid="tally-clear" disabled={!n} onClick={() => api("DELETE", "/api/tally/override").then(() => setMsg({ text: "overrides cleared" }))}>Clear overrides{n ? ` (${n})` : ""}</button>
       <span className="muted">{Object.values(st).filter((x) => x !== "pvw").length} program · {Object.values(st).filter((x) => x !== "pgm").length} preview</span></div>
-    <table className="tokens tally"><thead><tr><th>Source</th><th>UMD</th><th>Tally</th><th>Force</th></tr></thead><tbody>
+    <table className="tokens tally"><thead><tr><th>Source</th><th>UMD</th><th>Tally</th>{meMaps.map((_, i) => <th key={i} className="me-col" title={!meSel.length || meSel.includes(i) ? `M/E ${i + 1}: drives the Tally column` : `M/E ${i + 1}: TSL out rows only`}>M/E {i + 1}</th>)}<th>Force</th></tr></thead><tbody>
       {list.map((v: any) => <tr key={v.id} data-testid={`tally-row-${v.name}`}>
         <td><span className={`k ${badgeKind(v)}`}>{({ src: "SRC", vs: "VIRT", sub: "BUS" } as any)[badgeKind(v)]}</span> {v.name}</td>
         <td className="muted">{v.kind === "bus" ? `→ ${underName(state, v.id, v.carries?.[0] ?? 0) ?? "—"}` : v.umd || v.name}</td>
-        <td data-testid={`tally-state-${v.name}`} data-tally={st[v.id] ?? "off"}>{(st[v.id] === "pgm" || st[v.id] === "both") && <i className="tl pgm" />}{(st[v.id] === "pvw" || st[v.id] === "both") && <i className="tl pvw" />}</td>
+        <td data-testid={`tally-state-${v.name}`} data-tally={st[v.id] ?? "off"}>{dots(st[v.id])}</td>
+        {meMaps.map((m, i) => <td key={i} className="me-col" data-testid={`tally-me-${i}-${v.name}`} data-tally={m[v.id] ?? "off"}>{dots(m[v.id])}</td>)}
         <td className="force">{(["pgm", "pvw", "off"] as const).map((s) => <button key={s} className={ov[v.id] === s ? `on f-${s}` : ""} data-testid={`force-${s}-${v.name}`} onClick={() => set(v.id, ov[v.id] === s ? null : s)}>{s.toUpperCase()}</button>)}</td></tr>)}
     </tbody></table>
   </div>;

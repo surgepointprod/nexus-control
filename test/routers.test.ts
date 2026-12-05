@@ -243,13 +243,13 @@ const quiet = (ms = 450) => new Promise((r) => setTimeout(r, ms));
 describe("reassert system routes (setting, default off)", () => {
   it("off by default: an outside change stays flagged and is left alone; the setting persists", async () => {
     const { store, m, vh, at, aux4 } = await rig({ delayMs: 40 });
-    expect(m.settings()).toEqual({ reassertSysRoutes: false });
+    expect(m.settings()).toMatchObject({ reassertSysRoutes: false });
     await vh.vh!.route(11, 7); await waitFor(() => vh.engine.tally[0][11] === 7);
     await quiet(); expect(vh.sim!.routing[11]).toBe(7);
     expect(m.flowState(at.row.id).sysRoutes[`${at.destPort(2004)}:0`].diverged).toBe(true);
     expect(() => m.setSettings({ reassertSysRoutes: "yes" as any }, "t")).toThrow(/true or false/);
     m.setSettings({ reassertSysRoutes: true }, "t");
-    expect(mgr(store).settings()).toEqual({ reassertSysRoutes: true }); void aux4;
+    expect(mgr(store).settings()).toMatchObject({ reassertSysRoutes: true }); void aux4;
   });
   it("on: the diverged hop is re-sent (only that hop) and the route is whole again", async () => {
     const { m, vh, at } = await rig({ delayMs: 40 });

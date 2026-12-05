@@ -194,7 +194,7 @@ Older Carbonite / Carbonite MultiMedia / Ultra panel menus (no "TSL" setting on 
 
 Not hardware tested yet; Carbonite name ports (5727 / 5728) are from Ross's manuals; Carbonite address offset (0- vs 1-based) should be checked with the Received table. Tally is not on Companion buttons by design.
 
-## Multiple routers: Ultrix, Videohub, ATEM (v0.12, ports by number v0.12.1)
+## Multiple routers: Ultrix, Videohub, ATEM (v0.12, ports by number v0.12.1, ATEM tally v0.13)
 
 ![ATEM router grid](docs/screenshot-atem-grid.png)
 
@@ -253,6 +253,29 @@ Port numbers are given once per switcher id and stored, so a firmware update or 
 
 Control uses [`atem-connection`](https://github.com/Sofie-Automation/sofie-atem-connection) (Sofie / NRK, MIT licence). Audio routing uses its `AROC` support (since v3.3.0), the same commands the Bitfocus Companion ATEM module uses.
 
+### ATEM tally (v0.13)
+
+![atem tally option](docs/screenshot-atem-tally-option.png)
+
+An ATEM router can be a **tally source**: its program bus is red, its preview bus green. Every Source and Virtual mapped to that video port (the `V` level) lights up, in the TSL out map, on the **Tally** page and as the badges in the routing grids. It is on by default for new and existing ATEM routers; **Routers → Edit → Tally source** turns it off.
+- **Keyers and DSKs** (sub-option, default on): sources feeding upstream keyers (fill, and the cut of a luma key) and downstream keyers that are on air count as program. A downstream keyer in transition counts as program and preview. DSKs belong to M/E 1 (the main program output).
+- **Transition in progress** shows both the outgoing and the incoming source as program and as preview, as the multiviewer does.
+- Tally follows tie lines back to the origin like any other tally, is OR-ed with TSL-in tally and other routers, and **forced states (Tally page overrides) still win**.
+- Only video ports that are mapped to a Source or Virtual get tally; inputs such as colour bars with no mapping are ignored. M/E program feeding another M/E as a source (cascades) is not followed.
+
+**Per M/E.** The ATEM has one program and one preview per M/E and no per-M/E tally of its own, so Nexus Control offers a choice (**System settings → ATEM tally**):
+- **Combined** (default): any M/E's program or preview counts. The TSL out M/E picker is not shown.
+- **Per M/E**: tick the M/Es that drive the shared tally (Tally page *Tally* column, grid badges, `srcTally`, Companion). Each **TSL out map row** then gets an **M/E** picker: *All M/Es* (the M/Es ticked in settings, or all when none is restricted) or *M/E n*, which carries only that M/E's ATEM tally. Two multiviewer windows can therefore show different M/E tally for the same source (for example addresses 1 and 2 both on Aux 1, M/E 1 and M/E 2). TSL-in tally and forced overrides apply to every row. The Tally page shows an M/E column per M/E.
+- The M/E number applies to every ATEM router in the system.
+
+![tsl out m/e picker](docs/screenshot-tsl-out-me.png)
+
+![settings: atem tally](docs/screenshot-settings-tally.png)
+
+![tally per m/e](docs/screenshot-tally-per-me.png)
+
+Decimator-style display: TSL 3.1 out sets bit 0 (program) and bit 1 (preview) of each address; the unit tests check these bits for each M/E row.
+
 ### Tie lines and system routes
 
 ![tie lines](docs/screenshot-tie-lines.png)
@@ -291,7 +314,7 @@ Every routing / configuration endpoint works on the default router as before (`/
 - Routers: `GET|POST /api/routers {type:'ultrix'|'videohub'|'atem', name, host, port?, simulator?, enabled?, sources?, dests?, levels?}` · `PUT|DELETE /api/routers/:id` · `POST /api/routers/:id/reconnect` · `GET /api/routers/:id/state`.
 - Tie lines: `GET|POST /api/ties {name?, fromRouter, fromDest, toRouter, toSrc, levels?:'V, A1-A8'}` (ports 0-based) · `PUT|DELETE /api/ties/:id`.
 - System take: `POST /api/routers/:rid/take {vdest, vsource, srcRouter, levels?}` (`vsource` is a source of `srcRouter`); the result lists `routed`, `held`, `skipped` and the `paths`.
-- Settings: `GET|PUT /api/settings {reassertSysRoutes: true|false}` (default false). Tally: TSL `inMap` / `outMap` rows are `{addr, router?, vdest}` (`router` defaults to 1); `PUT /api/routers/:rid/tally/override/:id {state}`; the state has `srcTally` / `destTally` / `overrides` per router under `routerStates`, and the default router's at the top level as before.
+- Settings: `GET|PUT /api/settings {reassertSysRoutes?: boolean (default false), tallySplit?: 'combined'|'perMe' (default combined), tallyMes?: number[] (0-based M/Es driving the shared tally, empty = all)}`. ATEM router `tally` / `tallyKeyers` (both default true) via `POST|PUT /api/routers`. TSL out rows may carry `me` (0-based or null). The state adds `settings`, `atemMes` and per router `srcTallyMe` ({me: {sourceId: 'pgm'|'pvw'|'both'}}, only in Per M/E mode). `GET /api/state` `features` includes `atemTally` and `tallyPerMe`. Tally: TSL `inMap` / `outMap` rows are `{addr, router?, vdest}` (`router` defaults to 1); `PUT /api/routers/:rid/tally/override/:id {state}`; the state has `srcTally` / `destTally` / `overrides` per router under `routerStates`, and the default router's at the top level as before.
 - Videohub: `POST /api/routers/:rid/videohub/pull-labels` · `POST /api/routers/:rid/videohub/push-labels`.
 - ATEM: `POST /api/routers/:rid/atem/{program|preview} {me, input}` · `…/{cut|auto} {me}` · `…/multiview {mv, window, input}` · `…/save-startup` · `…/macro {index, name, overwrite?}` · `…/xml-to-router {xml}` · `…/xml-from-router {xml}`. Stateless XML helpers: `POST /api/bmd/atem-xml/{parse|apply|routes|extract}`.
 - `GET /api/state` / the WebSocket snapshot: top level = the default router (v0.11 shape), plus `routers`, `routerStates` (every router's snapshot incl. `tieIn` and `sysRoutes`), `ties` and `systemSources`.
@@ -306,6 +329,7 @@ Every routing / configuration endpoint works on the default router as before (`/
 ### Not tested on real hardware
 
 - **Videohub:** tested against the built-in protocol simulator only.
+- **ATEM tally:** tested against the in-process fake and TSL 3.1 display simulators; key and DSK state names come from atem-connection's type declarations. Not tried with a real ATEM, Decimator or network-to-serial adapter.
 - **ATEM:** tested against an in-process fake. Audio routing (`AROC`) has been tested by atem-connection's author on a TVS HD8; routing a MADI input pair to an aux pair live is untested on hardware. Do the first test on a spare aux.
 - **Record to macro:** that the switcher records audio routing commands into a macro comes from MixEffect's docs and BMD forum posts.
 - **XML:** the structure comes from a third-party published Constellation 8K sample. Restore an edited file to a switcher that is not on air first.

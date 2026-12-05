@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS router (id INTEGER PRIMARY KEY, type TEXT NOT NULL, n
 CREATE TABLE IF NOT EXISTS tie_line (id INTEGER PRIMARY KEY, name TEXT NOT NULL, from_router INTEGER NOT NULL, from_dest INTEGER NOT NULL, to_router INTEGER NOT NULL, to_src INTEGER NOT NULL, levels TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sys_route (router INTEGER NOT NULL, dest INTEGER NOT NULL, level INTEGER NOT NULL, src_router INTEGER NOT NULL, vs INTEGER NOT NULL, path TEXT, PRIMARY KEY (router, dest, level));
 `;
-export interface SystemSettings { reassertSysRoutes: boolean }
+/** tallySplit: "combined" = any M/E's program / preview is tally; "perMe" = the M/Es listed in tallyMes (empty = all) drive the shared tally, and each TSL out row can pick its own M/E */
+export interface SystemSettings { reassertSysRoutes: boolean; tallySplit: "combined" | "perMe"; tallyMes: number[] }
 export interface SysRoute { router: number; dest: number; level: number; srcRouter: number; vs: number; path: number[] }
 
 export class RouterManager extends EventEmitter {
@@ -26,7 +27,7 @@ export class RouterManager extends EventEmitter {
   sysRoutes = new Map<string, SysRoute>();
   private started = false; private inSys = 0;
   /** System settings. reassertSysRoutes: re-send a system route's hops when something outside Nexus Control changed them (default off). */
-  sets: SystemSettings = { reassertSysRoutes: false };
+  sets: SystemSettings = { reassertSysRoutes: false, tallySplit: "combined", tallyMes: [] };
   private reassertT?: ReturnType<typeof setTimeout>; private reasserts = new Map<string, number[]>(); private gaveUp = new Set<string>();
   constructor(private store: Store, private o: { ultrix: UltrixDefaults; bmd: BmdOptions; log: (a: string, act: string, d: unknown) => void; reassert?: { max?: number; windowMs?: number; delayMs?: number } }) {
     super();
@@ -101,6 +102,7 @@ export class RouterManager extends EventEmitter {
     const rt = this.get(id);
     if (b.name !== undefined) { const n = this.checkName(b.name, id); rt.row.name = n; }
     if (rt.row.type === "ultrix") { if (["host", "port", "useSimulator", "matrixModeSwap", "debugFrames"].some((k) => b[k] !== undefined)) await rt.configure(b); }
+    else if (["tally", "tallyKeyers"].some((k) => b[k] !== undefined) && !["host", "port", "enabled", "simulator"].some((k) => b[k] !== undefined)) { rt.row.config = normaliseBmd(rt.row.type as any, b, rt.row.config); }
     else if (["host", "port", "enabled", "simulator"].some((k) => b[k] !== undefined)) { const before = JSON.stringify(rt.row.config); normaliseBmd(rt.row.type as any, b, rt.row.config); if (this.started) await rt.configure(b); else rt.row.config = normaliseBmd(rt.row.type as any, b, rt.row.config); void before; }
     this.store.run("UPDATE router SET name=?, config=? WHERE id=?", [rt.row.name, JSON.stringify(rt.row.config), id]);
     this.o.log(actor, "router.update", { id, ...b }); this.emit("change", { type: "routers" });
@@ -117,8 +119,8 @@ export class RouterManager extends EventEmitter {
   }
   info(rt: RouterRt) {
     const e = rt.engine; const st = rt.status();
-    const { host, port, enabled, simulator } = rt.row.config ?? {};
-    return { id: rt.row.id, type: rt.row.type, name: rt.row.name, default: rt.row.id === DEFAULT_ROUTER, status: st, config: rt.row.type === "ultrix" ? { ...(rt as UltrixRouter).conn } : { host, port, enabled, simulator }, size: e.size, levels: e.levels, counts: { sources: [...e.vsources.values()].filter((v) => v.kind === "source").length, dests: e.vdests.size } };
+    const { host, port, enabled, simulator, tally, tallyKeyers } = rt.row.config ?? {};
+    return { id: rt.row.id, type: rt.row.type, name: rt.row.name, default: rt.row.id === DEFAULT_ROUTER, status: st, config: rt.row.type === "ultrix" ? { ...(rt as UltrixRouter).conn } : { host, port, enabled, simulator, ...(rt.row.type === "atem" ? { tally: tally !== false, tallyKeyers: tallyKeyers !== false } : {}) }, size: e.size, levels: e.levels, counts: { sources: [...e.vsources.values()].filter((v) => v.kind === "source").length, dests: e.vdests.size } };
   }
 
   // ---------- generic 1:1 names ----------
@@ -265,6 +267,11 @@ export class RouterManager extends EventEmitter {
   settings() { return { ...this.sets }; }
   setSettings(b: Partial<SystemSettings>, actor: string) {
     if (b.reassertSysRoutes !== undefined) { if (typeof b.reassertSysRoutes !== "boolean") throw new Error("reassertSysRoutes must be true or false"); this.sets.reassertSysRoutes = b.reassertSysRoutes; }
+    if (b.tallySplit !== undefined) { if (b.tallySplit !== "combined" && b.tallySplit !== "perMe") throw new Error("tallySplit must be combined or perMe"); this.sets.tallySplit = b.tallySplit; }
+    if (b.tallyMes !== undefined) {
+      if (!Array.isArray(b.tallyMes) || b.tallyMes.some((x: any) => !Number.isInteger(x) || x < 0 || x > 15)) throw new Error("tallyMes must be a list of M/E numbers (0-based)");
+      this.sets.tallyMes = [...new Set<number>(b.tallyMes)].sort((x, y) => x - y);
+    }
     this.store.run("INSERT OR REPLACE INTO setting VALUES ('sys_settings', ?)", [JSON.stringify(this.sets)]);
     this.reasserts.clear(); this.gaveUp.clear();
     this.o.log(actor, "settings.update", this.sets); this.emit("change", { type: "settings" });
@@ -322,8 +329,10 @@ export class RouterManager extends EventEmitter {
   // ---------- tally across routers ----------
   /** what the TSL hub resolves tally against: every router, through its tie lines */
   tallySystem(): TallySystem {
-    return { engine: this.default.engine, engineOf: (r) => this.routers.get(r)?.engine, onChange: (fn) => { this.on("change", fn); }, begin: () => this.tallyCtx() };
+    return { engine: this.default.engine, engineOf: (r) => this.routers.get(r)?.engine, onChange: (fn) => { this.on("change", fn); }, begin: () => this.tallyCtx(), settings: () => this.settings(), meCount: () => this.meCount() };
   }
+  /** most M/Es on any connected ATEM router */
+  meCount() { let n = 0; for (const r of this.routers.values()) if (r instanceof AtemRouter) n = Math.max(n, r.meCount()); return n; }
   /** tally lookups share one flow snapshot: begin() once per recompute */
   tallyCtx() {
     const flow = this.flow("tally");
@@ -333,7 +342,24 @@ export class RouterManager extends EventEmitter {
       return null;
     };
     const keys = (router: number, ids: Iterable<number>, out: Set<string>) => { for (const id of ids) out.add(`${router}:${id}`); };
+    /** every Source and Virtual that resolves to this port on this level, on this router */
+    const mappedTo = (router: number, name: string, port: number) => {
+      const e = this.routers.get(router)?.engine, l = e ? e.levels.indexOf(name) : -1; const out: number[] = [];
+      if (e && l >= 0 && port >= 0) for (const v of e.vsources.values()) if (v.kind !== "bus" && e.resolve(v.id, l) === port) out.push(v.id);
+      return out;
+    };
     return {
+      /** tally from ATEM program / preview buses: per M/E, the Sources and Virtuals on air (router:id), following tie lines back to where each signal enters */
+      atem: () => {
+        const out: { router: number; me: number; pgm: Set<string>; pvw: Set<string> }[] = [];
+        for (const r of this.routers.values()) {
+          if (!(r instanceof AtemRouter)) continue; const tp = r.tallyPorts(); if (!tp) continue;
+          const name = r.engine.levels[0];
+          const of = (ports: Set<number>) => { const set = new Set<string>(); for (const p of ports) for (const c of flow.chain(r.row.id, name, p)) keys(c.router, mappedTo(c.router, name, c.port), set); return set; };
+          for (const m of tp) out.push({ router: r.row.id, me: m.me, pgm: of(m.pgm), pvw: of(m.pvw) });
+        }
+        return out;
+      },
       /** every source (router:id) on air through a destination: what its levels show, the virtuals / buses they are built from, and everything upstream of a tie line */
       sourcesOn: (router: number, vd: number) => {
         const out = new Set<string>(); const e = this.routers.get(router)?.engine; const r = e?.routes()[vd]; if (!e || !r) return out;
@@ -370,7 +396,7 @@ export class RouterManager extends EventEmitter {
     return {
       routers: [...this.routers.values()].map((r) => this.info(r)),
       routerStates: Object.fromEntries([...this.routers.values()].map((r) => [r.row.id, this.snapshotOf(r)])),
-      ties: this.ties, systemSources: this.systemSources(), settings: this.settings(),
+      ties: this.ties, systemSources: this.systemSources(), settings: this.settings(), atemMes: this.meCount(),
     };
   }
 }

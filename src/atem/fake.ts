@@ -27,10 +27,11 @@ export class FakeAtem extends EventEmitter implements AtemLike {
     add(3010, "Media Player 1", "MP1", 0xff, allMe, 4); add(3020, "Media Player 2", "MP2", 0xff, allMe, 4);
     for (let m = 0; m < nMe; m++) { add(10010 + m * 10, `ME ${m + 1} Program`, `M${m + 1}PG`, 3, 0, 128); add(10011 + m * 10, `ME ${m + 1} Preview`, `M${m + 1}PV`, 3, 0, 129); }
     for (let a = 1; a <= nAux; a++) add(8000 + a, `Aux ${a}`, `AUX${a}`, 2, 0, 131);
-    const mixEffects = Array.from({ length: nMe }, (_, index) => ({ index, programInput: 1 + index, previewInput: 2 + index, transitionPosition: { inTransition: false } }));
+    const mixEffects = Array.from({ length: nMe }, (_, index) => ({ index, programInput: 1 + index, previewInput: 2 + index, transitionPosition: { inTransition: false }, upstreamKeyers: Array.from({ length: 2 }, () => ({ onAir: false, fillSource: 0, cutSource: 0, mixEffectKeyType: 0 })) }));
+    const downstreamKeyers = Array.from({ length: 2 }, () => ({ onAir: false, inTransition: false, sources: { fillSource: 0, cutSource: 0 } }));
     const auxilliaries = Array.from({ length: nAux }, (_, i) => (i === 0 ? 10010 : 1 + (i % nIn)));
     const multiViewers = [0, 1].map((index) => ({ index, windows: Array.from({ length: 16 }, (_, w) => ({ windowIndex: w, source: w === 0 ? 10011 : w === 1 ? 10010 : (w - 1) })) }));
-    const st: AtemStateLite = { info: { model: 19, productIdentifier: "ATEM 2 M/E Constellation HD (simulator)", apiVersion: 0, capabilities: { mixEffects: nMe, auxilliaries: nAux } }, video: { mixEffects, auxilliaries }, inputs, settings: { multiViewers } };
+    const st: AtemStateLite = { info: { model: 19, productIdentifier: "ATEM 2 M/E Constellation HD (simulator)", apiVersion: 0, capabilities: { mixEffects: nMe, auxilliaries: nAux } }, video: { mixEffects, downstreamKeyers, auxilliaries }, inputs, settings: { multiViewers } };
     if (o.audioRouting !== false) {
       const sources: Record<number, AudioRoutingSourceLite> = {}, outputs: Record<number, AudioRoutingOutputLite> = {};
       const src = (id: number, pair: number, name: string, ext: number, int: number) => { sources[audioId(id, pair)] = { audioSourceId: id, audioChannelPair: pair, externalPortType: ext, internalPortType: int, name }; };
@@ -70,6 +71,19 @@ export class FakeAtem extends EventEmitter implements AtemLike {
   /** simulate a dropped connection (atem-connection then reconnects on its own) */
   drop() { this.connected = false; this.emit("disconnected"); }
   reconnect() { this.connected = true; this.emit("connected"); }
+
+  // ---- test hooks: things the switcher does on its own (keys, transitions) ----
+  setTransition(me: number, on: boolean) { this.state!.video.mixEffects[me]!.transitionPosition = { inTransition: on }; this.changed(`video.mixEffects.${me}.transitionPosition`); }
+  setKeyer(me: number, key: number, v: { onAir?: boolean; fill?: number; cut?: number; type?: number }) {
+    const k = this.state!.video.mixEffects[me]!.upstreamKeyers![key]!;
+    if (v.onAir !== undefined) k.onAir = v.onAir; if (v.fill !== undefined) k.fillSource = v.fill; if (v.cut !== undefined) k.cutSource = v.cut; if (v.type !== undefined) k.mixEffectKeyType = v.type;
+    this.changed(`video.mixEffects.${me}.upstreamKeyers.${key}`);
+  }
+  setDsk(i: number, v: { onAir?: boolean; inTransition?: boolean; fill?: number; cut?: number }) {
+    const d = this.state!.video.downstreamKeyers![i]!;
+    if (v.onAir !== undefined) d.onAir = v.onAir; if (v.inTransition !== undefined) d.inTransition = v.inTransition; if (v.fill !== undefined) d.sources!.fillSource = v.fill; if (v.cut !== undefined) d.sources!.cutSource = v.cut;
+    this.changed(`video.downstreamKeyers.${i}`);
+  }
 
   async changeProgramInput(input: number, me = 0) { this.rec("changeProgramInput", [input, me]); this.state!.video.mixEffects[me]!.programInput = input; this.changed(`video.mixEffects.${me}.programInput`); }
   async changePreviewInput(input: number, me = 0) { this.rec("changePreviewInput", [input, me]); this.state!.video.mixEffects[me]!.previewInput = input; this.changed(`video.mixEffects.${me}.previewInput`); }

@@ -105,12 +105,19 @@ try {
   await shot("tsl", "tsl-router-map", async () => { await page.click("[data-testid=tsl-edit-Multiviewer]"); });
   await shot("settings", "settings");
   await s.call("DELETE", "/api/tally/override");
+  await s.call("PUT", "/api/settings", { tallySplit: "perMe", tallyMes: [0] });
+  await s.call("POST", "/api/tsl/devices", { name: "Decimator", direction: "out", protocol: "3.1", host: "127.0.0.1", port: 4999, outMap: [{ addr: 1, router: at, vdest: byName(a.vdests, "AUX1").id, me: 0 }, { addr: 2, router: at, vdest: byName(a.vdests, "AUX1").id, me: 1 }, { addr: 3, router: at, vdest: byName(a.vdests, "AUX2").id, me: null }] });
+  await shot("tsl", "tsl-out-me", async () => { await page.click("[data-testid=tsl-edit-Decimator]"); });
+  await shot("tally", "tally-per-me", async () => { await page.selectOption("[data-testid=router-select]", String(at)); await page.waitForTimeout(300); });
+  await shot("settings", "settings-tally");
+  await page.selectOption("[data-testid=router-select]", String(vh));
   await page.selectOption("[data-testid=router-select]", "1");
   await shot("grid", "grid-system-route", async () => { await page.hover(`.ag-row[row-id="${vd("DST 014")}"] .ag-cell[col-id="0"]`); await page.waitForSelector(".ag-tooltip", { timeout: 4000 }).catch(() => {}); });
   await shot("routers", "routers");
+  await shot("routers", "atem-tally-option", async () => { await page.locator("tr", { hasText: "ATEM" }).first().getByText("Edit", { exact: true }).click(); await page.waitForSelector("[data-testid=router-tally]"); });
   await shot("ties", "tie-lines");
   await shot("flow", "signal-flow");
   await page.click("[data-testid=tab-grid]");
   await browser.close();
-  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection,atem-grid,atem-sources,atem-virtuals,atem,atem-macro-xml,videohub-grid,videohub-connection,tally-videohub,tsl-router-map,settings,grid-system-route,routers,tie-lines,signal-flow}.png");
+  console.log("saved docs/screenshot-{grid,sources,dests,virtuals,buses,size,connection,atem-grid,atem-sources,atem-virtuals,atem,atem-macro-xml,videohub-grid,videohub-connection,tally-videohub,tsl-router-map,tsl-out-me,tally-per-me,settings-tally,atem-tally-option,settings,grid-system-route,routers,tie-lines,signal-flow}.png");
 } finally { await s.stop(); }

@@ -10,14 +10,19 @@ export type Protocol = "3.1" | "5.0";
 export type Transport = "udp" | "tcp";
 export type Direction = "in" | "out" | "both";
 /** `router` is the router the destination lives on (1 = the default router) */
-export interface MapEntry { addr: number; vdest: number; router: number }
+/** `me` (0-based, null = all M/Es) picks which ATEM M/E's program / preview an address carries; it only applies while tally is split per M/E */
+export interface MapEntry { addr: number; vdest: number; router: number; me: number | null }
+export interface TallySettings { tallySplit: "combined" | "perMe"; tallyMes: number[] }
 /** What the hub needs from the routing side: any number of routers, each with its own engine, joined by tie lines. */
 export interface TallySystem {
   /** default router's engine: event bus + audit log */
   engine: Engine;
   engineOf(router: number): Engine | undefined;
   onChange(fn: (ev: any) => void): void;
-  begin(): { sourcesOn(router: number, vdest: number): Set<string>; shown(router: number, vdest: number): { router: number; vs: number } | null };
+  begin(): { sourcesOn(router: number, vdest: number): Set<string>; shown(router: number, vdest: number): { router: number; vs: number } | null; atem?(): { router: number; me: number; pgm: Set<string>; pvw: Set<string> }[] };
+  settings?(): TallySettings;
+  /** most M/Es on any connected ATEM */
+  meCount?(): number;
 }
 /** a lone engine as a one-router system (router 1) */
 export function soloSystem(engine: Engine): TallySystem {
@@ -79,6 +84,8 @@ export class TslHub {
   private ov = new Map<string, Override>();
   private srcFlat = new Map<string, TallyState>();
   private destFlat = new Map<string, TallyState>();
+  /** per M/E (index) tally maps, router:id keys, only while split per M/E */
+  private meFlat = new Map<number, Map<string, TallyState>>();
   /** per router: tally by source / destination id */
   tallyBy = new Map<number, { src: Map<number, TallyState>; dest: Map<number, TallyState> }>();
   /** the default router's tally (as before multiple routers) */
@@ -139,7 +146,9 @@ export class TslHub {
         if (seen.has(addr)) throw new Error(`address ${addr} mapped twice`); seen.add(addr);
         const eng = this.sys.engineOf(router); if (!eng) throw new Error(`address ${addr}: unknown router`);
         if (!eng.vdests.has(vdest)) throw new Error(`address ${addr}: unknown destination`);
-        return { addr, vdest, router };
+        const me = m.me === undefined || m.me === null || m.me === "" ? null : Number(m.me);
+        if (me !== null && (!Number.isInteger(me) || me < 0 || me > 15)) throw new Error(`address ${addr}: M/E must be 1–16 or all`);
+        return { addr, vdest, router, me };
       }).sort((a, z) => a.addr - z.addr);
     };
     const defPort = ULTRIX_PORTS[protocol][transport];
@@ -352,8 +361,10 @@ export class TslHub {
   private ctx() { if (!this.ctxV || Date.now() - this.ctxAt > 20) { this.ctxV = this.sys.begin(); this.ctxAt = Date.now(); } return this.ctxV; }
   /** sources (router:id) on a destination right now: per level (follows count), everything they are built from, and what feeds them through tie lines */
   sourcesOn(vd: number, router = 1): Set<string> { return this.ctx().sourcesOn(router, vd); }
+  private tallySettings(): TallySettings { return this.sys.settings?.() ?? { tallySplit: "combined", tallyMes: [] }; }
   recompute() {
     this.prune(); this.ctxV = this.sys.begin(); this.ctxAt = Date.now(); const ctx = this.ctxV;
+    const set = this.tallySettings(), split = set.tallySplit === "perMe";
     const pgm = new Set<string>(), pvw = new Set<string>(); const dpgm = new Set<string>(), dpvw = new Set<string>();
     for (const d of this.devices.values()) {
       const rt = this.rt.get(d.id); if (!rt || !this.wantsIn(d)) continue;
@@ -365,14 +376,28 @@ export class TslHub {
       }
     }
     const dt = new Map<string, TallyState>(); for (const k of new Set([...dpgm, ...dpvw])) dt.set(k, both(dpgm.has(k), dpvw.has(k))!);
-    const st = new Map<string, TallyState>(); for (const k of new Set([...pgm, ...pvw])) st.set(k, both(pgm.has(k), pvw.has(k))!);
-    for (const [k, o] of this.ov) {
-      if (o === "off") { st.delete(k); continue; }
-      const cur = st.get(k); st.set(k, both(o !== "pvw" || cur === "pgm" || cur === "both", o !== "pgm" || cur === "pvw" || cur === "both")!);
+    // ATEM program / preview buses, per M/E; a view picks the M/Es it counts (all when combined)
+    const atem = ctx.atem?.() ?? [];
+    const view = (mes: number[] | null) => {
+      const p = new Set(pgm), v = new Set(pvw);
+      for (const a of atem) if (!mes || mes.includes(a.me)) { for (const k of a.pgm) p.add(k); for (const k of a.pvw) v.add(k); }
+      const st = new Map<string, TallyState>(); for (const k of new Set([...p, ...v])) st.set(k, both(p.has(k), v.has(k))!);
+      for (const [k, o] of this.ov) {
+        if (o === "off") { st.delete(k); continue; }
+        const cur = st.get(k); st.set(k, both(o !== "pvw" || cur === "pgm" || cur === "both", o !== "pgm" || cur === "pvw" || cur === "both")!);
+      }
+      return st;
+    };
+    const st = view(split && set.tallyMes.length ? set.tallyMes : null);
+    const meMap = new Map<number, Map<string, TallyState>>();
+    if (split) {
+      let top = Math.max(this.sys.meCount?.() ?? 0, ...atem.map((a) => a.me + 1));
+      for (const d of this.devices.values()) for (const m of this.outMapOf(d)) if (m.me !== null && m.me !== undefined) top = Math.max(top, m.me + 1);
+      for (let me = 0; me < top; me++) meMap.set(me, view([me]));
     }
     const same = (a: Map<string, string>, b: Map<string, string>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
-    const changed = !same(st, this.srcFlat) || !same(dt, this.destFlat);
-    this.srcFlat = st; this.destFlat = dt;
+    const changed = !same(st, this.srcFlat) || !same(dt, this.destFlat) || meMap.size !== this.meFlat.size || [...meMap].some(([me, m]) => !this.meFlat.get(me) || !same(m, this.meFlat.get(me)!));
+    this.srcFlat = st; this.destFlat = dt; this.meFlat = meMap;
     const by = new Map<number, { src: Map<number, TallyState>; dest: Map<number, TallyState> }>();
     const slot = (r: number) => { let x = by.get(r); if (!x) by.set(r, x = { src: new Map(), dest: new Map() }); return x; };
     for (const [k, v] of st) { const [r, id] = k.split(":").map(Number); slot(r).src.set(id, v); }
@@ -381,27 +406,34 @@ export class TslHub {
     if (changed) this.engine.emit("change", { type: "srctally", ...this.tallyView() });
     for (const d of this.devices.values()) if (this.wantsOut(d)) this.sendDevice(d.id, false);
   }
+  /** per M/E source tally of one router: { me: { sourceId: state } } (only while split per M/E) */
+  private meOf(router: number) {
+    const out: Record<number, Record<number, TallyState>> = {};
+    for (const [me, m] of this.meFlat) { const o: Record<number, TallyState> = {}; for (const [k, v] of m) { const [r, id] = k.split(":").map(Number); if (r === router) o[id] = v; } out[me] = o; }
+    return out;
+  }
   /** one router's tally + overrides, merged into that router's state */
   tallyOf(router: number) {
     const x = this.tallyBy.get(router);
-    return { srcTally: Object.fromEntries(x?.src ?? []), destTally: Object.fromEntries(x?.dest ?? []), overrides: Object.fromEntries([...this.ov].filter(([k]) => k.startsWith(`${router}:`)).map(([k, v]) => [+k.split(":")[1], v])) };
+    return { srcTally: Object.fromEntries(x?.src ?? []), destTally: Object.fromEntries(x?.dest ?? []), srcTallyMe: this.meOf(router), overrides: Object.fromEntries([...this.ov].filter(([k]) => k.startsWith(`${router}:`)).map(([k, v]) => [+k.split(":")[1], v])) };
   }
   /** router 1's tally at the top level (unchanged shape) plus every router's under `tallyBy` */
   tallyView() {
     return { srcTally: Object.fromEntries(this.srcTally), destTally: Object.fromEntries(this.destTally),
-      tallyBy: Object.fromEntries([...this.tallyBy].map(([r, x]) => [r, { srcTally: Object.fromEntries(x.src), destTally: Object.fromEntries(x.dest) }])) };
+      srcTallyMe: this.meOf(1),
+      tallyBy: Object.fromEntries([...this.tallyBy].map(([r, x]) => [r, { srcTally: Object.fromEntries(x.src), destTally: Object.fromEntries(x.dest), srcTallyMe: this.meOf(r) }])) };
   }
   /** address → destination map used for UMD/tally out */
   outMapOf(d: TslDevice) { return d.outUsesInMap ? d.inMap : d.outMap; }
   /** what an OUT address shows: UMD text of the source on its destination (the origin's name if it came through a tie line) + that source's tally */
-  outFor(vd: number, withTally = true, router = 1): { text: string; vs: number | null; tally: TallyState | null } {
+  outFor(vd: number, withTally = true, router = 1, me: number | null = null): { text: string; vs: number | null; tally: TallyState | null } {
     const sh = this.ctx().shown(router, vd);
-    return { text: sh ? this.sys.engineOf(sh.router)?.umdName(sh.vs) ?? "" : "", vs: sh?.vs ?? null, tally: !sh || !withTally ? null : this.srcFlat.get(`${sh.router}:${sh.vs}`) ?? null };
+    return { text: sh ? this.sys.engineOf(sh.router)?.umdName(sh.vs) ?? "" : "", vs: sh?.vs ?? null, tally: !sh || !withTally ? null : (me !== null && this.meFlat.get(me) ? this.meFlat.get(me)! : this.srcFlat).get(`${sh.router}:${sh.vs}`) ?? null };
   }
   private sendDevice(id: number, all: boolean) {
     const d = this.devices.get(id), rt = this.rt.get(id); if (!d || !rt || !this.wantsOut(d) || this.stopped) return;
     if (d.outTransport === "tcp" && !rt.tcpUp) return;
-    const items = this.outMapOf(d).map((m) => ({ m, o: this.outFor(m.vdest, d.sendTally, m.router) })).filter(({ m, o }) => all || rt.sent.get(m.addr) !== `${o.text}|${o.tally}`);
+    const items = this.outMapOf(d).map((m) => ({ m, o: this.outFor(m.vdest, d.sendTally, m.router, m.me) })).filter(({ m, o }) => all || rt.sent.get(m.addr) !== `${o.text}|${o.tally}`);
     if (!items.length) return;
     const col = (t: TallyState | null): Colour => (t === "pgm" ? 1 : t === "pvw" ? 2 : t === "both" ? 3 : 0);
     for (const { m, o } of items) {
@@ -463,7 +495,7 @@ export class TslHub {
       const err = rt.txError ? ` Last error: ${rt.txError}.` : "";
       return { ok: false, reason: rt.retry ? `Not connected to ${d.host}:${d.port} — retrying.${err}` : `Connecting to ${d.host}:${d.port}…${err}` };
     }
-    if (map.every((m) => !this.outFor(m.vdest, d.sendTally, m.router).text)) return { ok: false, reason: "Mapped destinations have no source routed, so names are blank." };
+    if (map.every((m) => !this.outFor(m.vdest, d.sendTally, m.router, m.me).text)) return { ok: false, reason: "Mapped destinations have no source routed, so names are blank." };
     if (rt.q.size) return { ok: true, reason: `Sending (${rt.q.size} queued).` };
     const last = Math.max(0, ...[...rt.names.values()].map((n) => n.ts));
     return { ok: true, reason: last ? `OK — ${map.length} addresses, queue idle, last packet ${Math.round((Date.now() - last) / 1000)} s ago, refresh every ${d.refreshS} s.` : "Connected, nothing sent yet." };

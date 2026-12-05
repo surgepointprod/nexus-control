@@ -16,7 +16,7 @@ export function routerPill(r: any) {
 const where = (r: any) => r.type === "ultrix" ? (r.config?.useSimulator ? "built-in simulator" : `${r.config?.host}:${r.config?.port}`) : r.config?.simulator ? "built-in simulator" : `${r.config?.host}:${r.config?.port}`;
 
 // ---------------------------------------------------------------- routers
-const blank = (type = "videohub") => ({ type, name: "", host: "", port: String(DEF_PORT[type]), simulator: false, enabled: true, sources: "64", dests: "64", levels: "17" });
+const blank = (type = "videohub") => ({ type, name: "", host: "", port: String(DEF_PORT[type]), simulator: false, enabled: true, tally: true, tallyKeyers: true, sources: "64", dests: "64", levels: "17" });
 export function RoutersPage({ state, setMsg, onPick }: { state: any; setMsg: Msg; onPick: (id: number) => void }) {
   const [f, setF] = useState<any>(null);
   const list: any[] = state.routers ?? [];
@@ -25,12 +25,12 @@ export function RoutersPage({ state, setMsg, onPick }: { state: any; setMsg: Msg
     try {
       const body: any = { name: f.name, host: f.host, port: f.port === "" ? undefined : +f.port };
       if (f.type === "ultrix") Object.assign(body, f.id ? { useSimulator: f.simulator } : { simulator: f.simulator, sources: +f.sources, dests: +f.dests, levels: +f.levels });
-      else Object.assign(body, { simulator: f.simulator, enabled: f.enabled });
+      else Object.assign(body, { simulator: f.simulator, enabled: f.enabled }, f.type === "atem" ? { tally: f.tally, tallyKeyers: f.tallyKeyers } : {});
       const r = f.id ? await api("PUT", `/api/routers/${f.id}`, body) : await api("POST", "/api/routers", { ...body, type: f.type });
       setF(null); setMsg({ text: `${r.name} saved` });
     } catch (e: any) { setMsg({ text: e.message, error: true }); }
   };
-  const edit = (r: any) => setF({ id: r.id, type: r.type, name: r.name, host: r.config?.host ?? "", port: String(r.config?.port ?? ""), simulator: r.type === "ultrix" ? !!r.config?.useSimulator : !!r.config?.simulator, enabled: r.config?.enabled !== false });
+  const edit = (r: any) => setF({ id: r.id, type: r.type, name: r.name, host: r.config?.host ?? "", port: String(r.config?.port ?? ""), simulator: r.type === "ultrix" ? !!r.config?.useSimulator : !!r.config?.simulator, enabled: r.config?.enabled !== false, tally: r.config?.tally !== false, tallyKeyers: r.config?.tallyKeyers !== false });
   return <div className="tsl-page" data-testid="routers-page">
     <table className="tokens" data-testid="routers-table"><thead><tr><th>Name</th><th>Type</th><th>Address</th><th>Status</th><th>Size</th><th>Levels</th><th>Sources</th><th>Destinations</th><th></th></tr></thead>
       <tbody>{list.map((r) => <tr key={r.id} className={f?.id === r.id ? "on" : ""} data-testid={`router-row-${r.name}`}>
@@ -49,6 +49,9 @@ export function RoutersPage({ state, setMsg, onPick }: { state: any; setMsg: Msg
         <label>Destinations<input type="number" value={f.dests} onChange={(e) => F("dests", e.target.value)} style={{ width: 80 }} /></label>
         <label>Levels<input type="number" min={1} max={17} value={f.levels} onChange={(e) => F("levels", e.target.value)} style={{ width: 60 }} /></label></>}
       {f.type !== "ultrix" && <label className="toggle"><input type="checkbox" checked={f.enabled} onChange={(e) => F("enabled", e.target.checked)} /> Enabled</label>}
+      {f.type === "atem" && <>
+        <label className="toggle" title="Program (red) and preview (green) of this ATEM light the Sources and Virtuals mapped to that video port, for TSL out, the Tally page and the grid"><input type="checkbox" data-testid="router-tally" checked={f.tally} onChange={(e) => F("tally", e.target.checked)} /> Tally source</label>
+        <label className="toggle sub" title="Upstream keyers and downstream keyers on air count as program"><input type="checkbox" data-testid="router-tally-keyers" checked={f.tally && f.tallyKeyers} disabled={!f.tally} onChange={(e) => F("tallyKeyers", e.target.checked)} /> Keyers and DSKs</label></>}
       <button className="primary" data-testid="router-save" onClick={save}>Save</button><button onClick={() => setF(null)}>Cancel</button>
     </div>}
   </div>;

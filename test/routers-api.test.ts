@@ -25,7 +25,7 @@ describe("routers API", () => {
   let vh = 0, at = 0;
   it("version advertises the features; the default router is the Ultrix", async () => {
     const v = await (await fetch(base + "/api/version")).json();
-    expect(v.features).toEqual(expect.arrayContaining(["routers", "videohub", "atem", "atemAudioRouting", "tieLines", "systemTake", "tallyAllRouters", "reassertSetting"]));
+    expect(v.features).toEqual(expect.arrayContaining(["routers", "videohub", "atem", "atemAudioRouting", "tieLines", "systemTake", "tallyAllRouters", "reassertSetting", "atemTally", "tallyPerMe"]));
     const rs = await call("GET", "/api/routers");
     expect(rs.map((r: any) => [r.id, r.type, r.name, r.default])).toEqual([[1, "ultrix", "Ultrix", true]]);
     // old (default-router) and router-scoped endpoints are the same router
@@ -110,9 +110,9 @@ describe("routers API", () => {
     await waitFor(async () => (await call("GET", "/api/state")).routerStates[vh].srcTally[in3.id] === undefined);
     await call("DELETE", `/api/tsl/devices/${dev.id}`);
     // settings: reassert is off by default and persists through the API
-    expect(await call("GET", "/api/settings")).toEqual({ reassertSysRoutes: false });
-    expect((await call("GET", "/api/state")).settings).toEqual({ reassertSysRoutes: false });
-    expect(await call("PUT", "/api/settings", { reassertSysRoutes: true })).toEqual({ reassertSysRoutes: true });
+    expect(await call("GET", "/api/settings")).toMatchObject({ reassertSysRoutes: false });
+    expect((await call("GET", "/api/state")).settings).toMatchObject({ reassertSysRoutes: false });
+    expect(await call("PUT", "/api/settings", { reassertSysRoutes: true })).toMatchObject({ reassertSysRoutes: true });
     await expect(call("PUT", "/api/settings", { reassertSysRoutes: 1 })).rejects.toThrow(/true or false/);
     await call("PUT", "/api/settings", { reassertSysRoutes: false });
     await call("PUT", `/api/ties/${t.id}`, { name: "VH12 to ATEM5" });
@@ -121,6 +121,31 @@ describe("routers API", () => {
     await call("DELETE", `/api/routers/${vh}`);
     expect((await call("GET", "/api/routers")).map((x: any) => x.id)).toEqual([1, at]);
     await expect(call("DELETE", "/api/routers/1")).rejects.toThrow(/default router/);
+  });
+  it("ATEM tally: router option, split per M/E setting, per-M/E state and TSL out M/E", async () => {
+    const info = (await call("GET", "/api/routers")).find((r: any) => r.id === at);
+    expect(info.config).toMatchObject({ tally: true, tallyKeyers: true });
+    expect(await call("PUT", `/api/routers/${at}`, { tallyKeyers: false })).toMatchObject({ config: { tally: true, tallyKeyers: false } });
+    await call("PUT", `/api/routers/${at}`, { tallyKeyers: true });
+    expect((await call("GET", "/api/routers")).find((r: any) => r.id === vh)?.config?.tally).toBeUndefined(); // Videohub (or removed): no option
+    for (const [me, program, preview] of [[0, 1, 2], [1, 2, 3]]) { await call("POST", `/api/routers/${at}/atem/program`, { me, input: program }); await call("POST", `/api/routers/${at}/atem/preview`, { me, input: preview }); }
+    const cam1 = await vsrc(at, "TALLY CAM 1", { 0: 0 }), cam2 = await vsrc(at, "TALLY CAM 2", { 0: 1 });
+    await waitFor(async () => (await call("GET", "/api/state")).routerStates[at].srcTally[cam1.id] === "pgm");
+    let st = await call("GET", "/api/state");
+    expect(st.routerStates[at].srcTally[cam2.id]).toBe("both"); expect(st.routerStates[at].srcTallyMe).toEqual({}); expect(st.atemMes).toBe(2);
+    expect(await call("PUT", "/api/settings", { tallySplit: "perMe", tallyMes: [1] })).toMatchObject({ tallySplit: "perMe", tallyMes: [1] });
+    await waitFor(async () => (await call("GET", "/api/state")).routerStates[at].srcTally[cam1.id] === undefined);
+    st = await call("GET", "/api/state");
+    expect(st.settings).toMatchObject({ tallySplit: "perMe", tallyMes: [1] });
+    expect(st.routerStates[at].srcTallyMe[0]).toMatchObject({ [cam1.id]: "pgm", [cam2.id]: "pvw" }); expect(st.routerStates[at].srcTallyMe[1]).toMatchObject({ [cam2.id]: "pgm" }); expect(st.routerStates[at].srcTallyMe[1][cam1.id]).toBeUndefined();
+    const aux = await vdst(at, "TALLY AUX", { 0: 10 });
+    const dev = await call("POST", "/api/tsl/devices", { name: "Decimator", direction: "out", protocol: "3.1", host: "127.0.0.1", port: 4999, outMap: [{ addr: 1, router: at, vdest: aux.id, me: 0 }, { addr: 2, router: at, vdest: aux.id }] });
+    expect(dev.outMap.map((x: any) => x.me)).toEqual([0, null]);
+    await expect(call("PUT", `/api/tsl/devices/${dev.id}`, { outMap: [{ addr: 1, router: at, vdest: aux.id, me: 40 }] })).rejects.toThrow(/M\/E must be/);
+    await call("DELETE", `/api/tsl/devices/${dev.id}`);
+    await expect(call("PUT", "/api/settings", { tallySplit: "nope" })).rejects.toThrow(/combined or perMe/);
+    await call("PUT", "/api/settings", { tallySplit: "combined", tallyMes: [] });
+    await waitFor(async () => (await call("GET", "/api/state")).routerStates[at].srcTally[cam1.id] === "pgm");
   });
   it("ATEM XML stateless helpers still work", async () => {
     const xml = `<?xml version="1.0"?>\n<P product="X"><Audio><Routing><O id="1" s="0"/></Routing></Audio></P>\n`;

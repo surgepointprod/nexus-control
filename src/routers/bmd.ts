@@ -20,7 +20,8 @@ import { FakeAtem } from "../atem/fake.js";
 import { audioMapping, parseXml, routesToEdits, applyEdits } from "../atem/xml.js";
 import type { RouterRow, RouterRt } from "./types.js";
 
-export interface BmdConfig { host: string; port: number; enabled: boolean; simulator: boolean }
+/** `tally` / `tallyKeyers` apply to an ATEM only: act as a tally source from its program / preview buses (default on), including keyers and DSKs on air (default on) */
+export interface BmdConfig { host: string; port: number; enabled: boolean; simulator: boolean; tally?: boolean; tallyKeyers?: boolean }
 export interface BmdOptions { atemFactory?: () => AtemLike; videohub?: { reconnectMinMs?: number; pingMs?: number; ackTimeoutMs?: number } }
 export const defaultAtemFactory = (): AtemLike => new Atem({ disableMultithreaded: true, disableExitHandlers: true }) as unknown as AtemLike;
 
@@ -33,7 +34,7 @@ export function normaliseBmd(type: "videohub" | "atem", b: any, cur?: BmdConfig)
   const defPort = type === "videohub" ? VIDEOHUB_PORT : ATEM_PORT;
   const pv = pick<any>("port", defPort); const port = pv === "" || pv === null ? defPort : Number(pv);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("port must be 1–65535");
-  return { host, port, enabled: !!pick("enabled", true), simulator };
+  return { host, port, enabled: !!pick("enabled", true), simulator, ...(type === "atem" ? { tally: !!pick("tally", true), tallyKeyers: !!pick("tallyKeyers", true) } : {}) };
 }
 
 
@@ -228,6 +229,29 @@ export class AtemRouter extends BmdRouter {
     return { device: { ...this.cfg, target: this.where(), status: this.dev?.status ?? null }, atem: s, portmap: { video: this.map.v.map(vName), audio: this.map.a.map(aName), dests: this.map.d.map((d) => (d >= 2001 ? `Aux ${d - 2000}` : `MADI out ${d - 1000}`)) } };
   }
   async resync() { if (this.dev) { await this.stop(); await this.start(); } }
+  /**
+   * Tally from the switcher's own buses, as video source ports (V level) per M/E: program, plus upstream keyers on air
+   * (fill, and the cut of a luma key) and — on M/E 1, where the main program output is — downstream keyers on air. Preview
+   * is the preview input. While an M/E (or a DSK) is in transition both of its sources are on both buses.
+   * null = this ATEM is not a tally source (option off, or not connected).
+   */
+  meCount() { return this.dev?.tallyState()?.mes.length ?? 0; }
+  tallyPorts(): { me: number; pgm: Set<number>; pvw: Set<number> }[] | null {
+    if (this.cfg.tally === false) return null;
+    const t = this.dev?.tallyState(); if (!t) return null;
+    const keyers = this.cfg.tallyKeyers !== false;
+    const add = (set: Set<number>, id: number | null) => { const p = id === null || id < 0 ? -1 : this.videoPort(id); if (p >= 0) set.add(p); };
+    return t.mes.map((m) => {
+      const pgm = new Set<number>(), pvw = new Set<number>();
+      add(pgm, m.program); add(pvw, m.preview);
+      if (m.inTransition) { add(pgm, m.preview); add(pvw, m.program); }
+      if (keyers) {
+        for (const k of m.keys) { add(pgm, k.fill); add(pgm, k.cut); }
+        if (m.index === 0) for (const d of t.dsks) if (d.onAir || d.inTransition) { add(pgm, d.fill); add(pgm, d.cut); if (d.inTransition) { add(pvw, d.fill); add(pvw, d.cut); } }
+      }
+      return { me: m.index, pgm, pvw };
+    });
+  }
   private audioLabel(s: NonNullable<ReturnType<AtemDevice["snapshot"]>>, x: { sourceId: number; pair: number; name: string }) {
     const pairs = s.audio!.sources.filter((y) => y.sourceId === x.sourceId).length;
     const base = x.name.replace(/\s+\d+\/\d+$/, "");

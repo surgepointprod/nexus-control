@@ -28,7 +28,11 @@ export interface AtemLike {
 /** Shape of the parts of atem-connection's AtemState we read. */
 export interface AtemStateLite {
   info: { model: number; productIdentifier?: string; apiVersion?: number; capabilities?: { mixEffects: number; auxilliaries: number; sources?: number } };
-  video: { mixEffects: Array<{ index: number; programInput: number; previewInput: number; transitionPosition?: { inTransition: boolean } } | undefined>; auxilliaries: Array<number | undefined> };
+  video: {
+    mixEffects: Array<{ index: number; programInput: number; previewInput: number; transitionPosition?: { inTransition: boolean }; upstreamKeyers?: Array<{ onAir: boolean; fillSource: number; cutSource: number; mixEffectKeyType?: number } | undefined> } | undefined>;
+    downstreamKeyers?: Array<{ onAir: boolean; inTransition?: boolean; sources?: { fillSource: number; cutSource: number } } | undefined>;
+    auxilliaries: Array<number | undefined>;
+  };
   inputs: Record<number, { inputId: number; longName: string; shortName: string; sourceAvailability: number; meAvailability: number; internalPortType: number } | undefined>;
   settings: { multiViewers: Array<{ index: number; windows: Array<{ windowIndex: number; source: number } | undefined> } | undefined> };
   macro?: { macroRecorder?: { isRecording: boolean; macroIndex: number }; macroProperties: Array<{ isUsed: boolean; name: string; description: string } | undefined> };
@@ -62,6 +66,12 @@ export interface AtemSnapshot {
     outputs: { id: number; outputId: number; pair: number; pairName: string; name: string; source: number }[];
   };
 }
+/** What is on the switcher's program / preview buses, read straight from the state (no snapshot): drives tally. */
+export interface AtemTally {
+  mes: { index: number; program: number; preview: number; inTransition: boolean; keys: { fill: number; cut: number | null }[] }[];
+  /** downstream keyers on air (they sit on the main program output) */
+  dsks: { onAir: boolean; inTransition: boolean; fill: number; cut: number | null }[];
+}
 export interface AtemStatus { connected: boolean; connecting: boolean; error: string | null; connectedAt: number | null; reconnects: number }
 
 export class AtemDevice extends EventEmitter {
@@ -94,6 +104,18 @@ export class AtemDevice extends EventEmitter {
   }
   private st() { return this.live().state!; }
 
+  /** program / preview inputs per M/E, upstream keyers on air (fill, and cut for luma keys) and DSKs; null while not connected */
+  tallyState(): AtemTally | null {
+    const s = this.atem?.state; if (!s || !this.status.connected) return null;
+    const LUMA = 0;
+    return {
+      mes: s.video.mixEffects.filter(Boolean).map((m) => ({
+        index: m!.index, program: m!.programInput, preview: m!.previewInput, inTransition: !!m!.transitionPosition?.inTransition,
+        keys: (m!.upstreamKeyers ?? []).filter((k) => k && k.onAir).map((k) => ({ fill: k!.fillSource, cut: k!.mixEffectKeyType === LUMA && k!.cutSource !== k!.fillSource ? k!.cutSource : null })),
+      })),
+      dsks: (s.video.downstreamKeyers ?? []).filter(Boolean).map((d) => ({ onAir: !!d!.onAir, inTransition: !!d!.inTransition, fill: d!.sources?.fillSource ?? -1, cut: d!.sources && d!.sources.cutSource !== d!.sources.fillSource ? d!.sources.cutSource : null })),
+    };
+  }
   snapshot(): AtemSnapshot | null {
     const s = this.atem?.state; if (!s || !this.status.connected) return null;
     const inputs = Object.values(s.inputs).filter(Boolean).map((i) => ({ id: i!.inputId, long: i!.longName, short: i!.shortName, aux: !!(i!.sourceAvailability & AVAIL.aux), mv: !!(i!.sourceAvailability & AVAIL.multiviewer), me: i!.meAvailability, internal: i!.internalPortType }))

@@ -154,3 +154,5 @@ svg.flow{display:block;margin:8px 0}
 .flow-name{fill:#e6e9ef;font-size:14px;font-weight:600}.flow-sub{fill:#9aa3b2;font-size:11px}
 .flow-edge{fill:none;stroke:#59616e;stroke-width:2}.flow-edge.used{stroke:#4f8cff}
 .flow-lbl{fill:#c4cad4;font-size:11px}.flow-lbl.muted{fill:#7a8494}
+.tally th.me-col,.tally td.me-col{text-align:center}
+.toggle.sub{margin-left:18px}

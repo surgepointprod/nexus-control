@@ -68,7 +68,7 @@ export async function buildApp(cfg: AppConfig) {
 
   app.get("/api/health", async () => ({ ok: true, routerUp: engine.routerUp }));
   /** For clients (Companion) to check compatibility before logging in. `api` bumps on breaking changes. */
-  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing", "tsl", "umd", "routers", "videohub", "atem", "atemAudioRouting", "atemAudioMacro", "atemXmlMapping", "tieLines", "systemTake", "tallyAllRouters", "reassertSetting"] }));
+  app.get("/api/version", async () => ({ name: "Nexus Control", version: VERSION, api: 1, schema: SCHEMA_VERSION, features: ["apiTokens", "routes", "panelLocks", "wsPing", "tsl", "umd", "routers", "videohub", "atem", "atemAudioRouting", "atemAudioMacro", "atemXmlMapping", "tieLines", "systemTake", "tallyAllRouters", "reassertSetting", "atemTally", "tallyPerMe"] }));
   // named, revocable API tokens (Configuration → API tokens); the secret is shown once on create
   app.get("/api/tokens", async () => auth.listApiTokens());
   app.post("/api/tokens", async (req) => { const t = auth.createApiToken(String((req.body as any)?.name ?? ""), user(req).split(":")[0]); engine.log(user(req), "token.create", { name: t.name }); return t; });
